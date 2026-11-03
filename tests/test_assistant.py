@@ -9,7 +9,9 @@ sys.path.insert(
     str(Path(__file__).resolve().parents[1] / "src")
 
 )
+
 from elion.core.providers.base import BaseAIProvider
+from elion.core.providers.mock import MockAIProvider
 from elion.core.assistant import ElionAssistant
 
 
@@ -40,6 +42,15 @@ def test_entrada_invalida():
 
 
 
+
 def test_provedor_abstrato_nao_pode_ser_instanciado():
     with pytest.raises(TypeError):
         BaseAIProvider()
+
+
+def test_mock_provider():
+    provider = MockAIProvider()
+
+    resposta = provider.generate_response("Olá, ELION!")
+
+    assert resposta == "Resposta simulada: Olá, ELION!"
