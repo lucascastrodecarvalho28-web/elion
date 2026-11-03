@@ -1,3 +1,5 @@
+import pytest
+
 
 import sys
 from pathlib import Path
@@ -5,8 +7,9 @@ from pathlib import Path
 sys.path.insert(
     0,
     str(Path(__file__).resolve().parents[1] / "src")
-)
 
+)
+from elion.core.providers.base import BaseAIProvider
 from elion.core.assistant import ElionAssistant
 
 
@@ -32,3 +35,11 @@ def test_entrada_invalida():
     resposta = assistant.process_message(123)
 
     assert resposta == "Erro: a mensagem precisa ser um texto."
+
+
+
+
+
+def test_provedor_abstrato_nao_pode_ser_instanciado():
+    with pytest.raises(TypeError):
+        BaseAIProvider()
