@@ -54,3 +54,12 @@ def test_mock_provider():
     resposta = provider.generate_response("Olá, ELION!")
 
     assert resposta == "Resposta simulada: Olá, ELION!"
+
+
+def test_assistant_com_provedor():
+    provider = MockAIProvider()
+    assistant = ElionAssistant(provider=provider)
+
+    resposta = assistant.process_message("Olá, ELION!")
+
+    assert resposta == "Resposta simulada: Olá, ELION!"
