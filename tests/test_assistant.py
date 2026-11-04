@@ -13,6 +13,7 @@ sys.path.insert(
 from elion.core.providers.base import BaseAIProvider
 from elion.core.providers.mock import MockAIProvider
 from elion.core.assistant import ElionAssistant
+from elion.core.providers.factory import create_provider
 
 
 def test_mensagem_normal():
@@ -63,3 +64,18 @@ def test_assistant_com_provedor():
     resposta = assistant.process_message("Olá, ELION!")
 
     assert resposta == "Resposta simulada: Olá, ELION!"
+
+def test_factory_cria_mock_provider():
+    provider = create_provider("mock")
+
+    assert isinstance(provider, MockAIProvider)
+
+
+def test_factory_provedor_inexistente():
+    with pytest.raises(ValueError):
+        create_provider("inexistente")
+
+
+def test_factory_nome_invalido():
+    with pytest.raises(TypeError):
+        create_provider(123)
