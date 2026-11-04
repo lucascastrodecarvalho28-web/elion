@@ -1,6 +1,6 @@
 import pytest
 
-
+from unittest.mock import MagicMock, patch
 import sys
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from elion.core.providers.mock import MockAIProvider
 from elion.core.assistant import ElionAssistant
 from elion.core.providers.factory import create_provider
 
+from elion.core.providers.deepseek import DeepSeekAIProvider
 
 def test_mensagem_normal():
     assistant = ElionAssistant()
@@ -79,3 +80,67 @@ def test_factory_provedor_inexistente():
 def test_factory_nome_invalido():
     with pytest.raises(TypeError):
         create_provider(123)
+def test_deepseek_exige_api_key():
+    with patch.dict("os.environ", {}, clear=True):
+        with pytest.raises(ValueError, match="DEEPSEEK_API_KEY"):
+            DeepSeekAIProvider()
+
+
+def test_deepseek_configura_cliente_corretamente():
+    with patch.dict(
+        "os.environ",
+        {"DEEPSEEK_API_KEY": "chave-de-teste"},
+        clear=True,
+    ):
+        with patch("elion.core.providers.deepseek.OpenAI") as openai_mock:
+            provider = DeepSeekAIProvider()
+
+            openai_mock.assert_called_once_with(
+                api_key="chave-de-teste",
+                base_url="https://api.deepseek.com",
+                timeout=30.0,
+                max_retries=0,
+            )
+
+            assert provider.model == "deepseek-v4-pro"
+
+
+def test_deepseek_gera_resposta_simulada():
+    with patch.dict(
+        "os.environ",
+        {"DEEPSEEK_API_KEY": "chave-de-teste"},
+        clear=True,
+    ):
+        with patch("elion.core.providers.deepseek.OpenAI") as openai_mock:
+            cliente_falso = MagicMock()
+
+            cliente_falso.chat.completions.create.return_value.choices = [
+                MagicMock(
+                    message=MagicMock(content="Olá! Sou o DeepSeek.")
+                )
+            ]
+
+            openai_mock.return_value = cliente_falso
+
+            provider = DeepSeekAIProvider()
+            resposta = provider.generate_response("Olá, ELION!")
+
+            assert resposta == "Olá! Sou o DeepSeek."
+
+            cliente_falso.chat.completions.create.assert_called_once_with(
+                model="deepseek-v4-pro",
+                messages=[
+                    {"role": "user", "content": "Olá, ELION!"}
+                ],
+                max_tokens=1024,
+                extra_body={
+                    "thinking": {"type": "disabled"}
+                },
+            )       
+def test_mensagem_acima_do_limite():
+    assistant = ElionAssistant()
+    mensagem = "A" * 4001
+    resposta = assistant.process_message(mensagem)
+
+    assert resposta == "Sua mensagem ultrapassou o limite de 4.000 caracteres."
+    

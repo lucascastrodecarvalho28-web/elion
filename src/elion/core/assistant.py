@@ -1,9 +1,10 @@
-
 from elion.core.providers.base import BaseAIProvider
 
 
 class ElionAssistant:
     """Núcleo principal do assistente ELION."""
+
+    MAX_MESSAGE_LENGTH = 4000
 
     def __init__(self, provider: BaseAIProvider | None = None):
         self.provider = provider
@@ -17,16 +18,12 @@ class ElionAssistant:
         if not message:
             return "Por favor, envie uma mensagem."
 
+        if len(message) > self.MAX_MESSAGE_LENGTH:
+            return "Sua mensagem ultrapassou o limite de 4.000 caracteres."
+
         if self.provider is None:
             return f"Recebi sua mensagem: {message}"
 
         return self.provider.generate_response(message)
-
-
-if __name__ == "__main__":
-    assistant = ElionAssistant()
-
-    resposta = assistant.process_message("Olá, ELION!")
-
-    print(resposta)
-
+   
+    
