@@ -1,6 +1,20 @@
 import os
 
-from openai import OpenAI
+from openai import (
+    OpenAI,
+    AuthenticationError,
+    APIConnectionError,
+    APITimeoutError,
+    RateLimitError,
+)
+
+from elion.core.errors import (
+    ProviderAuthenticationError,
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+)
 
 from elion.core.providers.base import BaseAIProvider
 from elion.core.usage.cost_calculator import TokenUsage
@@ -30,23 +44,75 @@ class DeepSeekAIProvider(BaseAIProvider):
     def generate_response(self, message: str) -> str:
         self.last_usage = None
 
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {"role": "user", "content": message}
-            ],
-            max_tokens=1024,
-            extra_body={
-                "thinking": {"type": "disabled"}
-            },
-        )
-
-        if response.usage:
-            self.last_usage = TokenUsage(
-                input_tokens=response.usage.prompt_tokens,
-                output_tokens=response.usage.completion_tokens,
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "user", "content": message}
+                ],
+                max_tokens=1024,
+                extra_body={
+                    "thinking": {"type": "disabled"}
+                },
             )
 
-        content = response.choices[0].message.content
+        except AuthenticationError:
+            raise ProviderAuthenticationError(
+                "Falha de autenticação com o DeepSeek."
+            ) from None
 
-        return content or "O modelo não retornou uma resposta."
+        except RateLimitError:
+            raise ProviderRateLimitError(
+                "Limite de requisições do DeepSeek atingido."
+            ) from None
+
+        except APITimeoutError:
+            raise ProviderTimeoutError(
+                "Tempo limite excedido ao consultar o DeepSeek."
+            ) from None
+
+        except APIConnectionError:
+            raise ProviderConnectionError(
+                "Não foi possível conectar ao DeepSeek."
+            ) from None
+
+        choices = getattr(response, "choices", None)
+
+        if not choices:
+            raise ProviderResponseError(
+                "O DeepSeek retornou uma resposta sem opções."
+            )
+
+        response_message = getattr(choices[0], "message", None)
+        content = getattr(response_message, "content", None)
+
+        if not isinstance(content, str) or not content.strip():
+            raise ProviderResponseError(
+                "O DeepSeek retornou uma resposta vazia ou inválida."
+            )
+
+        usage = getattr(response, "usage", None)
+
+        if usage is not None:
+            input_tokens = getattr(usage, "prompt_tokens", None)
+            output_tokens = getattr(usage, "completion_tokens", None)
+
+            valid_input = (
+                isinstance(input_tokens, int)
+                and not isinstance(input_tokens, bool)
+                and input_tokens >= 0
+            )
+
+            valid_output = (
+                isinstance(output_tokens, int)
+                and not isinstance(output_tokens, bool)
+                and output_tokens >= 0
+            )
+
+            if valid_input and valid_output:
+                self.last_usage = TokenUsage(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
+
+        return content
