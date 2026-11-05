@@ -16,6 +16,7 @@ class ElionAssistant:
 
     def __init__(self, provider: BaseAIProvider | None = None):
         self.provider = provider
+        self.last_provider_id: str | None = None
 
     def process_message(self, message: str) -> str:
         if not isinstance(message, str):
@@ -33,6 +34,7 @@ class ElionAssistant:
             return f"Recebi sua mensagem: {message}"
 
         try:
+            self.last_provider_id = self.provider.provider_id
             return self.provider.generate_response(message)
 
         except ProviderAuthenticationError:

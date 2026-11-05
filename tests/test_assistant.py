@@ -203,3 +203,40 @@ def test_assistant_trata_erros_do_provedor(erro, mensagem):
     assistant = ElionAssistant(provider=provider)
 
     assert assistant.process_message("Olá, ELION!") == mensagem
+
+
+def test_assistant_registra_provider_id():
+    provider = MockAIProvider()
+    provider.provider_name = "teste"
+    provider.model_name = "modelo-teste"
+
+    assistant = ElionAssistant(provider=provider)
+    assistant.process_message("Olá, ELION!")
+
+    assert assistant.last_provider_id == "teste:modelo-teste"
+
+
+def test_assistant_sem_provider_mantem_id_none():
+    assistant = ElionAssistant()
+
+    assistant.process_message("Olá, ELION!")
+
+    assert assistant.last_provider_id is None
+
+
+def test_assistant_registra_id_antes_de_chamar_provider():
+    provider = MockAIProvider()
+    provider.provider_name = "teste"
+    provider.model_name = "modelo-teste"
+
+    assistant = ElionAssistant(provider=provider)
+
+    def verificar_id(message):
+        assert assistant.last_provider_id == "teste:modelo-teste"
+        return "Resposta de teste"
+
+    provider.generate_response = verificar_id
+
+    resposta = assistant.process_message("Olá, ELION!")
+
+    assert resposta == "Resposta de teste"
