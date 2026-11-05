@@ -21,7 +21,11 @@ from elion.core.usage.cost_calculator import TokenUsage
 
 
 class DeepSeekAIProvider(BaseAIProvider):
+    provider_name = "deepseek"
+    model_name = "deepseek-v4-pro"
+
     """Provider de inteligência artificial usando a API DeepSeek."""
+
 
     def __init__(self):
         api_key = os.getenv("DEEPSEEK_API_KEY")
