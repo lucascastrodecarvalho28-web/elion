@@ -3,6 +3,7 @@ import os
 from openai import OpenAI
 
 from elion.core.providers.base import BaseAIProvider
+from elion.core.usage.cost_calculator import TokenUsage
 
 
 class DeepSeekAIProvider(BaseAIProvider):
@@ -24,8 +25,11 @@ class DeepSeekAIProvider(BaseAIProvider):
         )
 
         self.model = "deepseek-v4-pro"
+        self.last_usage = None
 
     def generate_response(self, message: str) -> str:
+        self.last_usage = None
+
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[
@@ -36,6 +40,12 @@ class DeepSeekAIProvider(BaseAIProvider):
                 "thinking": {"type": "disabled"}
             },
         )
+
+        if response.usage:
+            self.last_usage = TokenUsage(
+                input_tokens=response.usage.prompt_tokens,
+                output_tokens=response.usage.completion_tokens,
+            )
 
         content = response.choices[0].message.content
 
