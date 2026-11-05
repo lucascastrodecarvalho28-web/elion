@@ -80,6 +80,19 @@ def test_factory_provedor_inexistente():
 def test_factory_nome_invalido():
     with pytest.raises(TypeError):
         create_provider(123)
+def test_factory_cria_deepseek_provider():
+    with patch.dict(
+        "os.environ",
+        {"DEEPSEEK_API_KEY": "chave-de-teste"},
+        clear=True,
+    ):
+        with patch("elion.core.providers.deepseek.OpenAI") as openai_mock:
+            provider = create_provider("deepseek")
+
+            assert isinstance(provider, DeepSeekAIProvider)
+            openai_mock.assert_called_once()
+
+
 def test_deepseek_exige_api_key():
     with patch.dict("os.environ", {}, clear=True):
         with pytest.raises(ValueError, match="DEEPSEEK_API_KEY"):

@@ -1,7 +1,7 @@
 
 from elion.core.providers.base import BaseAIProvider
 from elion.core.providers.mock import MockAIProvider
-
+from elion.core.providers.deepseek import DeepSeekAIProvider
 
 def create_provider(name: str) -> BaseAIProvider:
     """Cria um provedor de IA pelo nome."""
@@ -10,8 +10,10 @@ def create_provider(name: str) -> BaseAIProvider:
         raise TypeError("O nome do provedor precisa ser um texto.")
 
     providers = {
-        "mock": MockAIProvider,
-    }
+    "mock": MockAIProvider,
+    "deepseek": DeepSeekAIProvider,
+}
+    
 
     provider_class = providers.get(name.strip().lower())
 
