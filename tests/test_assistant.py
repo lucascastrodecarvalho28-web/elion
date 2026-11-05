@@ -16,6 +16,15 @@ from elion.core.assistant import ElionAssistant
 from elion.core.providers.factory import create_provider
 
 from elion.core.providers.deepseek import DeepSeekAIProvider
+from elion.core.errors import (
+    ProviderError,
+    ProviderAuthenticationError,
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+)
+
 
 def test_mensagem_normal():
     assistant = ElionAssistant()
@@ -149,11 +158,48 @@ def test_deepseek_gera_resposta_simulada():
                 extra_body={
                     "thinking": {"type": "disabled"}
                 },
-            )       
+            )
 def test_mensagem_acima_do_limite():
     assistant = ElionAssistant()
     mensagem = "A" * 4001
     resposta = assistant.process_message(mensagem)
 
     assert resposta == "Sua mensagem ultrapassou o limite de 4.000 caracteres."
-    
+
+
+@pytest.mark.parametrize(
+    "erro,mensagem",
+    [
+        (
+            ProviderAuthenticationError,
+            "Não foi possível autenticar com o provedor de IA.",
+        ),
+        (
+            ProviderConnectionError,
+            "Não foi possível conectar ao provedor de IA.",
+        ),
+        (
+            ProviderTimeoutError,
+            "O provedor de IA demorou demais para responder.",
+        ),
+        (
+            ProviderRateLimitError,
+            "O provedor de IA atingiu o limite de requisições. Tente novamente mais tarde.",
+        ),
+        (
+            ProviderResponseError,
+            "O provedor de IA retornou uma resposta inválida.",
+        ),
+        (
+            ProviderError,
+            "Ocorreu um erro ao processar sua solicitação com o provedor de IA.",
+        ),
+    ],
+)
+def test_assistant_trata_erros_do_provedor(erro, mensagem):
+    provider = MockAIProvider()
+    provider.generate_response = MagicMock(side_effect=erro("Erro simulado"))
+
+    assistant = ElionAssistant(provider=provider)
+
+    assert assistant.process_message("Olá, ELION!") == mensagem

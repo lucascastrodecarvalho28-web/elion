@@ -1,4 +1,12 @@
 from elion.core.providers.base import BaseAIProvider
+from elion.core.errors import (
+    ProviderError,
+    ProviderAuthenticationError,
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+)
 
 
 class ElionAssistant:
@@ -24,6 +32,25 @@ class ElionAssistant:
         if self.provider is None:
             return f"Recebi sua mensagem: {message}"
 
-        return self.provider.generate_response(message)
+        try:
+            return self.provider.generate_response(message)
+
+        except ProviderAuthenticationError:
+            return "Não foi possível autenticar com o provedor de IA."
+
+        except ProviderConnectionError:
+            return "Não foi possível conectar ao provedor de IA."
+
+        except ProviderTimeoutError:
+            return "O provedor de IA demorou demais para responder."
+
+        except ProviderRateLimitError:
+            return "O provedor de IA atingiu o limite de requisições. Tente novamente mais tarde."
+
+        except ProviderResponseError:
+            return "O provedor de IA retornou uma resposta inválida."
+
+        except ProviderError:
+            return "Ocorreu um erro ao processar sua solicitação com o provedor de IA."
    
     
