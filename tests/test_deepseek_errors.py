@@ -18,7 +18,7 @@ from elion.core.errors import (
     ProviderRateLimitError,
     ProviderResponseError,
 )
-from elion.core.usage.cost_calculator import TokenUsage
+from elion.core.usage.models import TokenUsage
 
 
 @pytest.fixture

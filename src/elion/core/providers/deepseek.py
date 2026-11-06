@@ -17,7 +17,7 @@ from elion.core.errors import (
 )
 
 from elion.core.providers.base import BaseAIProvider
-from elion.core.usage.cost_calculator import TokenUsage
+from elion.core.usage.models import TokenUsage
 
 
 class DeepSeekAIProvider(BaseAIProvider):

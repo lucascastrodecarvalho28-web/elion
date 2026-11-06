@@ -8,11 +8,8 @@ sys.path.insert(
     str(Path(__file__).resolve().parents[1] / "src")
 )
 
-from elion.core.usage.cost_calculator import (
-    TokenUsage,
-    ProviderPricing,
-    calculate_cost,
-)
+from elion.core.usage.models import TokenUsage, ProviderPricing
+from elion.core.usage.cost_calculator import calculate_cost
 
 
 def test_calcula_custo_corretamente():
