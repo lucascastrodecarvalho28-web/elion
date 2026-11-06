@@ -240,3 +240,90 @@ def test_assistant_registra_id_antes_de_chamar_provider():
     resposta = assistant.process_message("Olá, ELION!")
 
     assert resposta == "Resposta de teste"
+
+
+def test_assistant_registra_metadados_com_tokens():
+    provider = MockAIProvider()
+    provider.provider_name = "teste"
+    provider.model_name = "modelo-teste"
+    provider.last_usage = None
+
+    def responder(message):
+        provider.last_usage = type(
+            "Usage",
+            (),
+            {"input_tokens": 100, "output_tokens": 50},
+        )()
+        return "Resposta de teste"
+
+    provider.generate_response = responder
+    assistant = ElionAssistant(provider)
+
+    resposta = assistant.process_message("Olá, ELION!")
+    metadata = assistant.last_execution_metadata
+
+    assert resposta == "Resposta de teste"
+    assert metadata.provider_id == "teste:modelo-teste"
+    assert metadata.input_tokens == 100
+    assert metadata.output_tokens == 50
+    assert metadata.estimated_cost is None
+    assert metadata.duration_ms >= 0
+    assert metadata.status == "success"
+
+
+def test_assistant_registra_execucao_sem_metricas():
+    provider = MockAIProvider()
+    assistant = ElionAssistant(provider)
+
+    assistant.process_message("Olá, ELION!")
+    metadata = assistant.last_execution_metadata
+
+    assert metadata.provider_id == provider.provider_id
+    assert metadata.input_tokens is None
+    assert metadata.output_tokens is None
+    assert metadata.estimated_cost is None
+    assert metadata.duration_ms >= 0
+    assert metadata.status == "success"
+
+
+def test_assistant_registra_metadados_em_falha():
+    provider = MockAIProvider()
+    provider.provider_name = "teste"
+    provider.model_name = "modelo-teste"
+    provider.last_usage = None
+
+    def falhar(message):
+        raise ProviderConnectionError("Falha simulada")
+
+    provider.generate_response = falhar
+    assistant = ElionAssistant(provider)
+
+    resposta = assistant.process_message("Olá, ELION!")
+    metadata = assistant.last_execution_metadata
+
+    assert resposta == "Não foi possível conectar ao provedor de IA."
+    assert metadata.provider_id == "teste:modelo-teste"
+    assert metadata.status == "error"
+    assert metadata.duration_ms >= 0
+
+
+def test_assistant_nao_reaproveita_tokens_apos_falha():
+    provider = MockAIProvider()
+    provider.last_usage = type(
+        "Usage",
+        (),
+        {"input_tokens": 500, "output_tokens": 200},
+    )()
+
+    def falhar(message):
+        raise ProviderConnectionError("Falha simulada")
+
+    provider.generate_response = falhar
+    assistant = ElionAssistant(provider)
+
+    assistant.process_message("Nova solicitação")
+    metadata = assistant.last_execution_metadata
+
+    assert metadata.status == "error"
+    assert metadata.input_tokens is None
+    assert metadata.output_tokens is None

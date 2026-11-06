@@ -1,4 +1,7 @@
+from time import perf_counter
+
 from elion.core.providers.base import BaseAIProvider
+from elion.core.execution.metadata import ExecutionMetadata
 from elion.core.errors import (
     ProviderError,
     ProviderAuthenticationError,
@@ -17,6 +20,7 @@ class ElionAssistant:
     def __init__(self, provider: BaseAIProvider | None = None):
         self.provider = provider
         self.last_provider_id: str | None = None
+        self.last_execution_metadata: ExecutionMetadata | None = None
 
     def process_message(self, message: str) -> str:
         if not isinstance(message, str):
@@ -33,9 +37,20 @@ class ElionAssistant:
         if self.provider is None:
             return f"Recebi sua mensagem: {message}"
 
+        started_at = perf_counter()
+        execution_status = "error"
+        execution_provider_id = None
+
         try:
-            self.last_provider_id = self.provider.provider_id
-            return self.provider.generate_response(message)
+            execution_provider_id = self.provider.provider_id
+            self.last_provider_id = execution_provider_id
+
+            if hasattr(self.provider, "last_usage"):
+                self.provider.last_usage = None
+
+            response = self.provider.generate_response(message)
+            execution_status = "success"
+            return response
 
         except ProviderAuthenticationError:
             return "Não foi possível autenticar com o provedor de IA."
@@ -54,5 +69,23 @@ class ElionAssistant:
 
         except ProviderError:
             return "Ocorreu um erro ao processar sua solicitação com o provedor de IA."
-   
-    
+        finally:
+            usage = getattr(self.provider, "last_usage", None)
+            input_tokens = getattr(usage, "input_tokens", None)
+            output_tokens = getattr(usage, "output_tokens", None)
+
+            if not isinstance(input_tokens, int) or isinstance(input_tokens, bool) or input_tokens < 0:
+                input_tokens = None
+            if not isinstance(output_tokens, int) or isinstance(output_tokens, bool) or output_tokens < 0:
+                output_tokens = None
+
+            self.last_execution_metadata = ExecutionMetadata(
+                provider_id=execution_provider_id,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                estimated_cost=None,
+                duration_ms=max(0, int((perf_counter() - started_at) * 1000)),
+                status=execution_status,
+            )
+
+
