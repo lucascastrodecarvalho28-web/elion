@@ -411,3 +411,19 @@ def test_assistant_nao_falha_se_calculo_de_custo_der_erro():
     assert resposta == "Resposta preservada"
     assert assistant.last_execution_metadata.status == "success"
     assert assistant.last_execution_metadata.estimated_cost is None
+
+def test_deepseek_provider_identifica_provider_e_modelo():
+    from unittest.mock import patch
+
+    with patch.dict(
+        "os.environ",
+        {"DEEPSEEK_API_KEY": "chave-de-teste"},
+        clear=True,
+    ):
+        with patch("elion.core.providers.deepseek.OpenAI"):
+            provider = DeepSeekAIProvider()
+
+    assert provider.provider_name == "deepseek"
+    assert provider.model_name == "deepseek-v4-pro"
+    assert provider.provider_id == "deepseek:deepseek-v4-pro"
+    assert provider.model == provider.model_name
