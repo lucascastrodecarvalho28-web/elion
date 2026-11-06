@@ -2,6 +2,8 @@ from time import perf_counter
 
 from elion.core.providers.base import BaseAIProvider
 from elion.core.execution.metadata import ExecutionMetadata
+from elion.core.usage.models import TokenUsage
+from elion.core.usage.pricing_registry import PricingRegistry
 from elion.core.errors import (
     ProviderError,
     ProviderAuthenticationError,
@@ -17,8 +19,13 @@ class ElionAssistant:
 
     MAX_MESSAGE_LENGTH = 4000
 
-    def __init__(self, provider: BaseAIProvider | None = None):
+    def __init__(
+        self,
+        provider: BaseAIProvider | None = None,
+        pricing_registry: PricingRegistry | None = None,
+    ):
         self.provider = provider
+        self.pricing_registry = pricing_registry
         self.last_provider_id: str | None = None
         self.last_execution_metadata: ExecutionMetadata | None = None
 
@@ -79,13 +86,31 @@ class ElionAssistant:
             if not isinstance(output_tokens, int) or isinstance(output_tokens, bool) or output_tokens < 0:
                 output_tokens = None
 
+            estimated_cost = None
+            if (
+                self.pricing_registry is not None
+                and execution_provider_id is not None
+                and input_tokens is not None
+                and output_tokens is not None
+            ):
+                try:
+                    estimated_cost = self.pricing_registry.calculate(
+                        execution_provider_id,
+                        TokenUsage(
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                        ),
+                    )
+                except (TypeError, ValueError):
+                    estimated_cost = None
+
             self.last_execution_metadata = ExecutionMetadata(
-                provider_id=execution_provider_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                estimated_cost=None,
-                duration_ms=max(0, int((perf_counter() - started_at) * 1000)),
-                status=execution_status,
-            )
+                    provider_id=execution_provider_id,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    estimated_cost=estimated_cost,
+                    duration_ms=max(0, int((perf_counter() - started_at) * 1000)),
+                    status=execution_status,
+                )
 
 

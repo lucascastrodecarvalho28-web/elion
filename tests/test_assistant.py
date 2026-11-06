@@ -327,3 +327,87 @@ def test_assistant_nao_reaproveita_tokens_apos_falha():
     assert metadata.status == "error"
     assert metadata.input_tokens is None
     assert metadata.output_tokens is None
+
+def test_assistant_calcula_custo_com_preco_cadastrado():
+    from elion.core.usage.models import ProviderPricing, TokenUsage
+    from elion.core.usage.pricing_registry import PricingRegistry
+
+    provider = MockAIProvider()
+    provider.provider_name = "teste"
+    provider.model_name = "modelo-teste"
+
+    def responder(message):
+        provider.last_usage = TokenUsage(1_000_000, 500_000)
+        return "Resposta de teste"
+
+    provider.generate_response = responder
+
+    registry = PricingRegistry()
+    registry.register(
+        "teste:modelo-teste",
+        ProviderPricing(1.32, 3.96),
+    )
+
+    assistant = ElionAssistant(provider, pricing_registry=registry)
+    resposta = assistant.process_message("Olá")
+
+    assert resposta == "Resposta de teste"
+    assert assistant.last_execution_metadata.status == "success"
+    assert assistant.last_execution_metadata.estimated_cost == pytest.approx(3.30)
+
+
+def test_assistant_mantem_custo_none_sem_preco():
+    from elion.core.usage.models import TokenUsage
+    from elion.core.usage.pricing_registry import PricingRegistry
+
+    provider = MockAIProvider()
+    provider.provider_name = "teste"
+    provider.model_name = "modelo-sem-preco"
+
+    def responder(message):
+        provider.last_usage = TokenUsage(100, 50)
+        return "Resposta sem preço cadastrado"
+
+    provider.generate_response = responder
+
+    assistant = ElionAssistant(
+        provider,
+        pricing_registry=PricingRegistry(),
+    )
+    resposta = assistant.process_message("Olá")
+
+    assert resposta == "Resposta sem preço cadastrado"
+    assert assistant.last_execution_metadata.estimated_cost is None
+
+
+def test_assistant_nao_falha_se_calculo_de_custo_der_erro():
+    from elion.core.usage.models import ProviderPricing, TokenUsage
+    from elion.core.usage.pricing_registry import PricingRegistry
+
+    provider = MockAIProvider()
+    provider.provider_name = "teste"
+    provider.model_name = "modelo-teste"
+
+    def responder(message):
+        provider.last_usage = TokenUsage(100, 50)
+        return "Resposta preservada"
+
+    provider.generate_response = responder
+
+    registry = PricingRegistry()
+    registry.register(
+        "teste:modelo-teste",
+        ProviderPricing(1.0, 2.0),
+    )
+
+    def falhar(*args, **kwargs):
+        raise ValueError("Falha simulada no cálculo")
+
+    registry.calculate = falhar
+
+    assistant = ElionAssistant(provider, pricing_registry=registry)
+    resposta = assistant.process_message("Olá")
+
+    assert resposta == "Resposta preservada"
+    assert assistant.last_execution_metadata.status == "success"
+    assert assistant.last_execution_metadata.estimated_cost is None
