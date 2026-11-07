@@ -297,3 +297,37 @@ class ModelRouter:
         ranked = score_models(candidates, weights)
 
         return providers_by_id[ranked[0].provider_id]
+
+    def select_adaptive(
+        self,
+        required_capabilities: list[str],
+        estimated_usage: TokenUsage,
+        strategy: str = "balanced",
+        weights: ScoringWeights | None = None,
+    ) -> BaseAIProvider:
+        """Seleciona uma estratégia de roteamento conforme a prioridade."""
+
+        if not isinstance(strategy, str):
+            raise TypeError("strategy precisa ser um texto.")
+
+        if strategy == "economy":
+            return self.select_by_cost(
+                required_capabilities=required_capabilities,
+                estimated_usage=estimated_usage,
+            )
+
+        if strategy == "speed":
+            return self.select_by_latency(
+                required_capabilities=required_capabilities,
+            )
+
+        if strategy == "balanced":
+            return self.select_by_score(
+                required_capabilities=required_capabilities,
+                estimated_usage=estimated_usage,
+                weights=weights,
+            )
+
+        raise ValueError(
+            "Estratégia desconhecida. Utilize economy, speed ou balanced."
+        )
