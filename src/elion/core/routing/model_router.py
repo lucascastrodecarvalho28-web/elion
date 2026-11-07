@@ -4,6 +4,7 @@ from elion.core.providers.availability import (
     AvailabilityRegistry,
     AvailabilityStatus,
 )
+from elion.core.providers.latency import LatencyRegistry
 
 
 class ModelRouter:
@@ -14,6 +15,7 @@ class ModelRouter:
         providers: list[BaseAIProvider],
         catalog: ProviderCatalog,
         availability_registry: AvailabilityRegistry | None = None,
+        latency_registry: LatencyRegistry | None = None,
     ) -> None:
         if not isinstance(providers, list):
             raise TypeError("providers precisa ser uma lista.")
@@ -33,6 +35,7 @@ class ModelRouter:
         self._providers = tuple(providers)
         self._catalog = catalog
         self._availability_registry = availability_registry
+        self._latency_registry = latency_registry
 
     def select(
         self,
@@ -134,6 +137,63 @@ class ModelRouter:
         if not candidates:
             raise LookupError(
                 "Nenhum provider compatível possui preço cadastrado."
+            )
+
+        return min(candidates, key=lambda candidate: candidate[0])[1]
+
+    def select_by_latency(
+        self,
+        required_capabilities: list[str],
+    ) -> BaseAIProvider:
+        """Seleciona o provider compatível de menor latência média."""
+
+        if not isinstance(required_capabilities, list):
+            raise TypeError("required_capabilities precisa ser uma lista.")
+
+        valid_capabilities = {
+            "streaming",
+            "tools",
+            "vision",
+            "audio_input",
+            "audio_output",
+            "structured_output",
+        }
+
+        for capability in required_capabilities:
+            if capability not in valid_capabilities:
+                raise ValueError(f"Capacidade desconhecida: {capability}")
+
+        if self._latency_registry is None:
+            raise LookupError("Registro de latência não foi configurado.")
+
+        candidates = []
+
+        for provider in self._providers:
+            if self._availability_registry is not None:
+                status = self._availability_registry.get_status(
+                    provider.provider_id
+                )
+                if status is not AvailabilityStatus.AVAILABLE:
+                    continue
+
+            entry = self._catalog.describe(provider)
+
+            if not all(
+                getattr(entry.capabilities, capability) is True
+                for capability in required_capabilities
+            ):
+                continue
+
+            average = self._latency_registry.get_average(
+                provider.provider_id
+            )
+
+            if average is not None:
+                candidates.append((average, provider))
+
+        if not candidates:
+            raise LookupError(
+                "Nenhum provider compatível possui medições de latência."
             )
 
         return min(candidates, key=lambda candidate: candidate[0])[1]
