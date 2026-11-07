@@ -1,5 +1,9 @@
 from elion.core.providers.base import BaseAIProvider
 from elion.core.providers.catalog import ProviderCatalog
+from elion.core.providers.availability import (
+    AvailabilityRegistry,
+    AvailabilityStatus,
+)
 
 
 class ModelRouter:
@@ -9,6 +13,7 @@ class ModelRouter:
         self,
         providers: list[BaseAIProvider],
         catalog: ProviderCatalog,
+        availability_registry: AvailabilityRegistry | None = None,
     ) -> None:
         if not isinstance(providers, list):
             raise TypeError("providers precisa ser uma lista.")
@@ -27,6 +32,7 @@ class ModelRouter:
 
         self._providers = tuple(providers)
         self._catalog = catalog
+        self._availability_registry = availability_registry
 
     def select(
         self,
@@ -53,6 +59,13 @@ class ModelRouter:
                 )
 
         for provider in self._providers:
+            if self._availability_registry is not None:
+                status = self._availability_registry.get_status(
+                    provider.provider_id
+                )
+                if status is not AvailabilityStatus.AVAILABLE:
+                    continue
+
             entry = self._catalog.describe(provider)
 
             if all(
@@ -94,6 +107,13 @@ class ModelRouter:
         candidates = []
 
         for provider in self._providers:
+            if self._availability_registry is not None:
+                status = self._availability_registry.get_status(
+                    provider.provider_id
+                )
+                if status is not AvailabilityStatus.AVAILABLE:
+                    continue
+
             entry = self._catalog.describe(provider)
 
             if not all(
