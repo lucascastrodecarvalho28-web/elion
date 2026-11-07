@@ -5,7 +5,12 @@ from elion.core.providers.availability import (
     AvailabilityStatus,
 )
 from elion.core.providers.latency import LatencyRegistry
+from elion.core.routing.scoring import ModelMetrics, ScoringWeights, score_models
 
+
+from elion.core.usage.cost_calculator import calculate_cost
+
+from elion.core.usage.models import TokenUsage
 
 class ModelRouter:
     """Seleciona providers conforme as capacidades exigidas."""
@@ -197,3 +202,98 @@ class ModelRouter:
             )
 
         return min(candidates, key=lambda candidate: candidate[0])[1]
+
+
+    def select_by_score(
+        self,
+        required_capabilities: list[str],
+        estimated_usage: TokenUsage,
+        weights: ScoringWeights | None = None,
+    ) -> BaseAIProvider:
+        """Seleciona o provider com a melhor pontuação ponderada."""
+
+        if not isinstance(required_capabilities, list):
+            raise TypeError("required_capabilities precisa ser uma lista.")
+
+        if not isinstance(estimated_usage, TokenUsage):
+            raise TypeError("estimated_usage precisa ser um TokenUsage.")
+
+        if weights is None:
+            weights = ScoringWeights()
+
+        if not isinstance(weights, ScoringWeights):
+            raise TypeError("weights precisa ser um ScoringWeights.")
+
+        # Valida os pesos antes de procurar candidatos.
+        score_models(
+            [ModelMetrics("__validation__", cost=1.0, latency_ms=1.0)],
+            weights,
+        )
+
+        valid_capabilities = {
+            "streaming",
+            "tools",
+            "vision",
+            "audio_input",
+            "audio_output",
+            "structured_output",
+        }
+
+        for capability in required_capabilities:
+            if capability not in valid_capabilities:
+                raise ValueError(f"Capacidade desconhecida: {capability}")
+
+        candidates = []
+        providers_by_id = {}
+
+        for provider in self._providers:
+            provider_id = provider.provider_id
+
+            if self._availability_registry is not None:
+                status = self._availability_registry.get_status(provider_id)
+                if status is not AvailabilityStatus.AVAILABLE:
+                    continue
+
+            if not all(
+                getattr(provider.capabilities, capability, False)
+                for capability in required_capabilities
+            ):
+                continue
+
+            entry = self._catalog.describe(provider)
+
+            cost = None
+            latency_ms = None
+
+            if weights.cost > 0:
+                if entry.pricing is None:
+                    continue
+
+                cost = calculate_cost(estimated_usage, entry.pricing)
+
+            if weights.latency > 0:
+                if self._latency_registry is None:
+                    continue
+
+                latency_ms = self._latency_registry.get_average(provider_id)
+
+                if latency_ms is None:
+                    continue
+
+            candidates.append(
+                ModelMetrics(
+                    provider_id=provider_id,
+                    cost=cost,
+                    latency_ms=latency_ms,
+                )
+            )
+            providers_by_id[provider_id] = provider
+
+        if not candidates:
+            raise LookupError(
+                "Nenhum provider compatível possui todas as métricas necessárias."
+            )
+
+        ranked = score_models(candidates, weights)
+
+        return providers_by_id[ranked[0].provider_id]
