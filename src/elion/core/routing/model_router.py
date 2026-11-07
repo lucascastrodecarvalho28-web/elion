@@ -64,3 +64,56 @@ class ModelRouter:
         raise LookupError(
             "Nenhum provider disponível atende às capacidades solicitadas."
         )
+
+    def select_by_cost(
+        self,
+        required_capabilities: list[str],
+        estimated_usage,
+    ) -> BaseAIProvider:
+        """Seleciona o provider compatível de menor custo estimado."""
+
+        from elion.core.usage.cost_calculator import calculate_cost
+        from elion.core.usage.models import TokenUsage
+
+        if not isinstance(estimated_usage, TokenUsage):
+            raise TypeError("estimated_usage precisa ser um TokenUsage.")
+
+        valid_capabilities = {
+            "streaming",
+            "tools",
+            "vision",
+            "audio_input",
+            "audio_output",
+            "structured_output",
+        }
+
+        for capability in required_capabilities:
+            if capability not in valid_capabilities:
+                raise ValueError(f"Capacidade desconhecida: {capability}")
+
+        candidates = []
+
+        for provider in self._providers:
+            entry = self._catalog.describe(provider)
+
+            if not all(
+                getattr(entry.capabilities, capability) is True
+                for capability in required_capabilities
+            ):
+                continue
+
+            if entry.pricing is None:
+                raise LookupError(
+                    "Não é possível comparar custos: "
+                    f"o preço de {provider.provider_id} não está cadastrado."
+                )
+
+            cost = calculate_cost(estimated_usage, entry.pricing)
+            candidates.append((cost, provider))
+
+        if not candidates:
+            raise LookupError(
+                "Nenhum provider compatível possui preço cadastrado."
+            )
+
+        return min(candidates, key=lambda candidate: candidate[0])[1]
