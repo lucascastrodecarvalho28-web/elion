@@ -1,4 +1,6 @@
 from time import perf_counter
+from elion.core.routing.model_router import ModelRouter
+from elion.core.routing.task_profile import TaskProfile
 
 from elion.core.providers.base import BaseAIProvider
 from elion.core.execution.metadata import ExecutionMetadata
@@ -23,13 +25,19 @@ class ElionAssistant:
         self,
         provider: BaseAIProvider | None = None,
         pricing_registry: PricingRegistry | None = None,
+        model_router: ModelRouter | None = None,
     ):
         self.provider = provider
         self.pricing_registry = pricing_registry
+        self.model_router = model_router
         self.last_provider_id: str | None = None
         self.last_execution_metadata: ExecutionMetadata | None = None
 
-    def process_message(self, message: str) -> str:
+    def process_message(
+        self,
+        message: str,
+        task_profile: TaskProfile | None = None,
+    ) -> str:
         if not isinstance(message, str):
             return "Erro: a mensagem precisa ser um texto."
 
@@ -41,23 +49,33 @@ class ElionAssistant:
         if len(message) > self.MAX_MESSAGE_LENGTH:
             return "Sua mensagem ultrapassou o limite de 4.000 caracteres."
 
-        if self.provider is None:
+        if self.provider is None and self.model_router is None:
             return f"Recebi sua mensagem: {message}"
 
         started_at = perf_counter()
         execution_status = "error"
         execution_provider_id = None
+        selected_provider = None
 
         try:
-            execution_provider_id = self.provider.provider_id
+            if self.model_router is not None:
+                profile = task_profile if task_profile is not None else TaskProfile()
+                selected_provider = self.model_router.select_for_task(profile)
+            else:
+                selected_provider = self.provider
+
+            execution_provider_id = selected_provider.provider_id
             self.last_provider_id = execution_provider_id
 
-            if hasattr(self.provider, "last_usage"):
-                self.provider.last_usage = None
+            if hasattr(selected_provider, "last_usage"):
+                selected_provider.last_usage = None
 
-            response = self.provider.generate_response(message)
+            response = selected_provider.generate_response(message)
             execution_status = "success"
             return response
+
+        except LookupError:
+            return "Não foi possível encontrar um modelo de IA disponível para esta tarefa."
 
         except ProviderAuthenticationError:
             return "Não foi possível autenticar com o provedor de IA."
@@ -77,7 +95,7 @@ class ElionAssistant:
         except ProviderError:
             return "Ocorreu um erro ao processar sua solicitação com o provedor de IA."
         finally:
-            usage = getattr(self.provider, "last_usage", None)
+            usage = getattr(selected_provider, "last_usage", None)
             input_tokens = getattr(usage, "input_tokens", None)
             output_tokens = getattr(usage, "output_tokens", None)
 
