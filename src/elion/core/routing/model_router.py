@@ -11,6 +11,8 @@ from elion.core.routing.scoring import ModelMetrics, ScoringWeights, score_model
 from elion.core.usage.cost_calculator import calculate_cost
 
 from elion.core.usage.models import TokenUsage
+from elion.core.routing.task_profile import TaskProfile
+from elion.core.routing.adaptive_policy import AdaptivePolicy
 
 class ModelRouter:
     """Seleciona providers conforme as capacidades exigidas."""
@@ -330,4 +332,62 @@ class ModelRouter:
 
         raise ValueError(
             "Estratégia desconhecida. Utilize economy, speed ou balanced."
+        )
+
+    def select_for_task(self, profile: TaskProfile) -> BaseAIProvider:
+        """Seleciona um provider conforme o perfil e o orçamento da tarefa."""
+        if not isinstance(profile, TaskProfile):
+            raise TypeError("profile precisa ser um TaskProfile.")
+
+        strategy = AdaptivePolicy().select_strategy(profile)
+
+        eligible_providers = []
+
+        for provider in self._providers:
+            if profile.budget_limit is not None:
+                entry = self._catalog.describe(provider)
+
+                # Sem preço cadastrado, não é possível garantir o orçamento.
+                if entry.pricing is None:
+                    continue
+
+                estimated_cost = calculate_cost(
+                    profile.estimated_usage,
+                    entry.pricing,
+                )
+
+                if estimated_cost > profile.budget_limit:
+                    continue
+
+            eligible_providers.append(provider)
+
+        if not eligible_providers:
+            raise LookupError(
+                "Nenhum provider possui preço compatível com o orçamento."
+            )
+
+        filtered_router = ModelRouter(
+            providers=eligible_providers,
+            catalog=self._catalog,
+            availability_registry=self._availability_registry,
+            latency_registry=self._latency_registry,
+        )
+
+        # Sem orçamento e sem preços cadastrados, usa seleção
+        # por capacidades e disponibilidade, sem exigir pontuação de custo.
+        if (
+            profile.budget_limit is None
+            and all(
+                self._catalog.describe(provider).pricing is None
+                for provider in eligible_providers
+            )
+        ):
+            return filtered_router.select(
+                required_capabilities=list(profile.required_capabilities)
+            )
+
+        return filtered_router.select_adaptive(
+            required_capabilities=list(profile.required_capabilities),
+            estimated_usage=profile.estimated_usage,
+            strategy=strategy,
         )
