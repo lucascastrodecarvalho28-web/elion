@@ -34,12 +34,46 @@ class GeminiAIProvider(BaseAIProvider):
         self.last_usage = None
 
     def generate_response(self, message: str) -> str:
+        return self.generate_conversation([
+            {"role": "user", "content": message}
+        ])
+
+    def generate_conversation(
+        self,
+        messages: list[dict[str, str]],
+    ) -> str:
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("O histórico não pode estar vazio.")
+
+        for message in messages:
+            if (
+                not isinstance(message, dict)
+                or message.get("role") not in {"user", "assistant"}
+                or not isinstance(message.get("content"), str)
+                or not message["content"].strip()
+            ):
+                raise ValueError("O histórico contém uma mensagem inválida.")
+
+        if messages[-1]["role"] != "user":
+            raise ValueError("A última mensagem precisa ser do usuário.")
+
+        contents = [
+            {
+                "role": "user" if message["role"] == "user" else "model",
+                "parts": [{"text": message["content"]}],
+            }
+            for message in messages
+        ]
+
+        return self._generate(contents)
+
+    def _generate(self, contents: list[dict]) -> str:
         self.last_usage = None
 
         try:
             response = self.client.models.generate_content(
                 model=self.model,
-                contents=message,
+                contents=contents,
             )
 
         except genai_errors.APIError as error:

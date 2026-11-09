@@ -7,6 +7,9 @@ from elion.core.providers.base import BaseAIProvider
 from elion.core.execution.metadata import ExecutionMetadata
 from elion.core.usage.models import TokenUsage
 from elion.core.usage.pricing_registry import PricingRegistry
+from elion.core.conversation.manager import SessionManager
+from elion.core.conversation.models import ConversationMessage
+
 from elion.core.errors import (
     ProviderError,
     ProviderAuthenticationError,
@@ -28,11 +31,13 @@ class ElionAssistant:
         pricing_registry: PricingRegistry | None = None,
         model_router: ModelRouter | None = None,
         task_interpreter: TaskInterpreter | None = None,
+        session_manager: SessionManager | None = None,
     ):
         self.provider = provider
         self.pricing_registry = pricing_registry
         self.model_router = model_router
         self.task_interpreter = task_interpreter or TaskInterpreter()
+        self.session_manager = session_manager or SessionManager()
         self.last_task_interpretation: TaskInterpretation | None = None
         self.last_provider_id: str | None = None
         self.last_execution_metadata: ExecutionMetadata | None = None
@@ -41,6 +46,8 @@ class ElionAssistant:
         self,
         message: str,
         task_profile: TaskProfile | None = None,
+        user_id: str = "local-user",
+        session_id: str | None = None,
     ) -> str:
         if not isinstance(message, str):
             return "Erro: a mensagem precisa ser um texto."
@@ -52,6 +59,18 @@ class ElionAssistant:
 
         if len(message) > self.MAX_MESSAGE_LENGTH:
             return "Sua mensagem ultrapassou o limite de 4.000 caracteres."
+
+        if not isinstance(user_id, str) or not user_id.strip():
+            return "Erro: identificador do usuário inválido."
+
+        try:
+            session = (
+                self.session_manager.get_or_create_main_session(user_id)
+                if session_id is None
+                else self.session_manager.get_session(user_id, session_id)
+            )
+        except (ValueError, LookupError):
+            return "Não foi possível acessar esta sessão de conversa."
 
         self.last_task_interpretation = None
 
@@ -90,7 +109,35 @@ class ElionAssistant:
             if hasattr(selected_provider, "last_usage"):
                 selected_provider.last_usage = None
 
-            response = selected_provider.generate_response(message)
+            history = self.session_manager.get_history(
+                user_id,
+                session.session_id,
+            )
+
+            conversation = [
+                {"role": item.role, "content": item.content}
+                for item in history
+            ]
+            conversation.append({"role": "user", "content": message})
+
+            response = selected_provider.generate_conversation(conversation)
+
+            if not isinstance(response, str) or not response.strip():
+                raise ProviderResponseError(
+                    "O provedor retornou uma resposta inválida."
+                )
+
+            self.session_manager.add_message(
+                user_id,
+                session.session_id,
+                ConversationMessage(role="user", content=message),
+            )
+            self.session_manager.add_message(
+                user_id,
+                session.session_id,
+                ConversationMessage(role="assistant", content=response),
+            )
+
             execution_status = "success"
             return response
 

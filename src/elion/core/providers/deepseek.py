@@ -47,14 +47,38 @@ class DeepSeekAIProvider(BaseAIProvider):
         self.last_usage = None
 
     def generate_response(self, message: str) -> str:
+        return self.generate_conversation([
+            {"role": "user", "content": message}
+        ])
+
+    def generate_conversation(
+        self,
+        messages: list[dict[str, str]],
+    ) -> str:
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("O histórico não pode estar vazio.")
+
+        for message in messages:
+            if (
+                not isinstance(message, dict)
+                or message.get("role") not in {"user", "assistant"}
+                or not isinstance(message.get("content"), str)
+                or not message["content"].strip()
+            ):
+                raise ValueError("O histórico contém uma mensagem inválida.")
+
+        if messages[-1]["role"] != "user":
+            raise ValueError("A última mensagem precisa ser do usuário.")
+
+        return self._generate(messages)
+
+    def _generate(self, messages: list[dict[str, str]]) -> str:
         self.last_usage = None
 
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
-                messages=[
-                    {"role": "user", "content": message}
-                ],
+                messages=messages,
                 max_tokens=1024,
                 extra_body={
                     "thinking": {"type": "disabled"}

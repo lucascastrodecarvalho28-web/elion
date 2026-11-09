@@ -1,12 +1,12 @@
-
 from elion.core.providers.base import BaseAIProvider
 from elion.core.providers.capabilities import ProviderCapabilities
 
 
 class MockAIProvider(BaseAIProvider):
+    """Provedor simulado para testes do ELION."""
+
     provider_name = "mock"
     model_name = "mock-model"
-    """Provedor simulado para testes do ELION."""
 
     @property
     def capabilities(self) -> ProviderCapabilities:
@@ -22,3 +22,9 @@ class MockAIProvider(BaseAIProvider):
 
     def generate_response(self, message: str) -> str:
         return f"Resposta simulada: {message}"
+
+    def generate_conversation(
+        self,
+        messages: list[dict[str, str]],
+    ) -> str:
+        return super().generate_conversation(messages)
