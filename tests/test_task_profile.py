@@ -86,3 +86,35 @@ def test_perfil_e_imutavel():
 
     with pytest.raises(AttributeError):
         profile.complexity = "complex"
+
+
+def test_categoria_padrao_e_general_qa():
+    profile = TaskProfile()
+
+    assert profile.category == "general_qa"
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "general_qa",
+        "reasoning",
+        "coding",
+        "research",
+        "instruction_following",
+    ],
+)
+def test_aceita_categorias_conhecidas(category):
+    profile = TaskProfile(category=category)
+
+    assert profile.category == category
+
+
+def test_rejeita_categoria_desconhecida():
+    with pytest.raises(ValueError):
+        TaskProfile(category="categoria_inexistente")
+
+
+def test_rejeita_categoria_que_nao_seja_texto():
+    with pytest.raises(TypeError):
+        TaskProfile(category=None)

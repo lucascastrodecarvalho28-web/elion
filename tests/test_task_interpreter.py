@@ -141,3 +141,35 @@ def test_capacidades_precisam_ser_tupla_ou_lista():
             "Resuma este texto.",
             required_capabilities="vision",
         )
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Depure este código Python.", "coding"),
+        ("Investigue fontes confiáveis sobre o assunto.", "research"),
+        ("Calcule 18 vezes 7.", "reasoning"),
+        ("Siga exatamente estas instruções.", "instruction_following"),
+        ("Olá, tudo bem?", "general_qa"),
+    ],
+)
+def test_classifica_categoria_da_tarefa(message, expected):
+    result = TaskInterpreter().interpret(message)
+
+    assert result.profile.category == expected
+
+
+def test_categoria_estruturada_nao_substitui_capacidade():
+    result = TaskInterpreter().interpret(
+        "Organize os dados em formato JSON."
+    )
+
+    assert result.profile.category == "general_qa"
+    assert "structured_output" in result.profile.required_capabilities
+
+
+def test_mensagem_ambigua_mantem_categoria_generica():
+    result = TaskInterpreter().interpret("Faça isso para mim.")
+
+    assert result.profile.category == "general_qa"
+    assert result.needs_ai is True

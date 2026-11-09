@@ -95,6 +95,66 @@ STRUCTURED_OUTPUT_CUES = (
     "formato de tabela",
 )
 
+CODING_CUES = (
+    "python",
+    "programar",
+    "programação",
+    "código",
+    "codigo",
+    "script",
+    "depurar",
+    "debug",
+    "corrija o código",
+    "corrija o codigo",
+    "implemente",
+    "implementar",
+    "função em",
+    "classe em",
+)
+
+RESEARCH_CUES = (
+    "pesquise",
+    "pesquisar",
+    "investigue",
+    "investigar",
+    "verifique",
+    "verificar",
+    "apure",
+    "fontes confiáveis",
+    "fontes confiaveis",
+    "evidências",
+    "evidencias",
+)
+
+REASONING_CUES = (
+    "calcule",
+    "calcular",
+    "quanto é",
+    "quanto e",
+    "resolva a equação",
+    "resolva a equacao",
+    "raciocínio lógico",
+    "raciocinio logico",
+    "deduza",
+    "deduzir",
+    "demonstre",
+    "demonstração",
+    "demonstracao",
+)
+
+INSTRUCTION_FOLLOWING_CUES = (
+    "siga exatamente",
+    "siga estas instruções",
+    "siga estas instrucoes",
+    "cumpra os requisitos",
+    "respeite os requisitos",
+    "obedeça às instruções",
+    "obedeca as instrucoes",
+    "sem ultrapassar",
+    "não altere o formato",
+    "nao altere o formato",
+)
+
 
 @dataclass(frozen=True)
 class TaskInterpretation:
@@ -149,6 +209,24 @@ class TaskInterpreter:
             return False
 
         return TaskInterpreter._contains_any(text, TOOL_CUES)
+
+    @staticmethod
+    def _classify_category(text: str) -> str:
+        """Classifica a categoria principal da tarefa por regras locais."""
+
+        if TaskInterpreter._contains_any(text, CODING_CUES):
+            return "coding"
+
+        if TaskInterpreter._contains_any(text, RESEARCH_CUES):
+            return "research"
+
+        if TaskInterpreter._contains_any(text, REASONING_CUES):
+            return "reasoning"
+
+        if TaskInterpreter._contains_any(text, INSTRUCTION_FOLLOWING_CUES):
+            return "instruction_following"
+
+        return "general_qa"
 
     def interpret(
         self,
@@ -228,11 +306,18 @@ class TaskInterpreter:
             capabilities.append("structured_output")
             reasons.append("Foi solicitado um formato estruturado.")
 
+        category = (
+            "general_qa"
+            if self._contains_any(normalized, AMBIGUOUS_CUES)
+            else self._classify_category(normalized)
+        )
+
         profile = TaskProfile(
             complexity=complexity,
             urgency=urgency,
             required_capabilities=tuple(capabilities),
             estimated_usage=self._estimate_usage(message),
+            category=category,
         )
 
         return TaskInterpretation(

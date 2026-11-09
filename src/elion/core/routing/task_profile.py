@@ -7,6 +7,14 @@ from elion.core.usage.models import TokenUsage
 VALID_COMPLEXITIES = {"simple", "moderate", "complex"}
 VALID_URGENCIES = {"low", "normal", "high"}
 
+VALID_CATEGORIES = {
+    "general_qa",
+    "reasoning",
+    "coding",
+    "research",
+    "instruction_following",
+}
+
 VALID_CAPABILITIES = {
     "streaming",
     "tools",
@@ -26,6 +34,7 @@ class TaskProfile:
     budget_limit: float | None = None
     required_capabilities: tuple[str, ...] = ()
     estimated_usage: TokenUsage = field(default_factory=lambda: TokenUsage(0, 0))
+    category: str = "general_qa"
 
     def __post_init__(self):
         if self.complexity not in VALID_COMPLEXITIES:
@@ -33,6 +42,12 @@ class TaskProfile:
 
         if self.urgency not in VALID_URGENCIES:
             raise ValueError("Urgência inválida.")
+
+        if not isinstance(self.category, str):
+            raise TypeError("A categoria precisa ser um texto.")
+
+        if self.category not in VALID_CATEGORIES:
+            raise ValueError("Categoria inválida.")
 
         if self.budget_limit is not None:
             if isinstance(self.budget_limit, bool):
