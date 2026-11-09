@@ -1,6 +1,7 @@
 from time import perf_counter
 from elion.core.routing.model_router import ModelRouter
 from elion.core.routing.task_profile import TaskProfile
+from elion.core.task_interpreter import TaskInterpreter, TaskInterpretation
 
 from elion.core.providers.base import BaseAIProvider
 from elion.core.execution.metadata import ExecutionMetadata
@@ -26,10 +27,13 @@ class ElionAssistant:
         provider: BaseAIProvider | None = None,
         pricing_registry: PricingRegistry | None = None,
         model_router: ModelRouter | None = None,
+        task_interpreter: TaskInterpreter | None = None,
     ):
         self.provider = provider
         self.pricing_registry = pricing_registry
         self.model_router = model_router
+        self.task_interpreter = task_interpreter or TaskInterpreter()
+        self.last_task_interpretation: TaskInterpretation | None = None
         self.last_provider_id: str | None = None
         self.last_execution_metadata: ExecutionMetadata | None = None
 
@@ -49,6 +53,8 @@ class ElionAssistant:
         if len(message) > self.MAX_MESSAGE_LENGTH:
             return "Sua mensagem ultrapassou o limite de 4.000 caracteres."
 
+        self.last_task_interpretation = None
+
         if self.provider is None and self.model_router is None:
             return f"Recebi sua mensagem: {message}"
 
@@ -59,7 +65,21 @@ class ElionAssistant:
 
         try:
             if self.model_router is not None:
-                profile = task_profile if task_profile is not None else TaskProfile()
+                if task_profile is not None:
+                    profile = task_profile
+                    self.last_task_interpretation = None
+                else:
+                    interpretation = self.task_interpreter.interpret(message)
+                    self.last_task_interpretation = interpretation
+
+                    # Sem fallback de IA nesta etapa: classificações incertas
+                    # usam um perfil neutro, sem assumir capacidades.
+                    profile = (
+                        interpretation.profile
+                        if not interpretation.needs_ai
+                        else TaskProfile()
+                    )
+
                 selected_provider = self.model_router.select_for_task(profile)
             else:
                 selected_provider = self.provider

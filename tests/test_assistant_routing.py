@@ -79,3 +79,69 @@ def test_assistant_trata_ausencia_de_provider():
     assert assistant.last_provider_id is None
     assert assistant.last_execution_metadata.provider_id is None
     assert assistant.last_execution_metadata.status == "error"
+
+
+def test_assistant_classifica_mensagem_simples_localmente():
+    provider = TrackingMockProvider()
+    router = RecordingRouter(provider)
+    assistant = ElionAssistant(model_router=router)
+
+    assistant.process_message("Olá, ELION!")
+
+    assert assistant.last_task_interpretation is not None
+    assert assistant.last_task_interpretation.profile.complexity == "simple"
+    assert assistant.last_task_interpretation.needs_ai is False
+    assert router.received_profile.complexity == "simple"
+
+
+def test_assistant_classifica_comparacao_localmente():
+    provider = TrackingMockProvider()
+    router = RecordingRouter(provider)
+    assistant = ElionAssistant(model_router=router)
+
+    assistant.process_message("Compare Gemini e DeepSeek.")
+
+    assert router.received_profile.complexity == "moderate"
+    assert assistant.last_task_interpretation.needs_ai is False
+
+
+def test_assistant_usa_perfil_neutro_quando_classificacao_e_incerta():
+    provider = TrackingMockProvider()
+    router = RecordingRouter(provider)
+    assistant = ElionAssistant(model_router=router)
+
+    assistant.process_message("Faça isso para mim.")
+
+    assert assistant.last_task_interpretation.needs_ai is True
+    assert router.received_profile == TaskProfile()
+
+
+def test_assistant_prioriza_perfil_fornecido_manualmente():
+    provider = TrackingMockProvider()
+    router = RecordingRouter(provider)
+    assistant = ElionAssistant(model_router=router)
+
+    profile = TaskProfile(
+        complexity="complex",
+        urgency="high",
+    )
+
+    assistant.process_message("Olá!", task_profile=profile)
+
+    assert router.received_profile is profile
+    assert assistant.last_task_interpretation is None
+
+
+def test_assistant_limpa_interpretacao_anterior_sem_roteador():
+    from elion.core.task_interpreter import TaskInterpreter
+
+    provider = TrackingMockProvider()
+    assistant = ElionAssistant(provider=provider)
+
+    assistant.last_task_interpretation = TaskInterpreter().interpret(
+        "Explique detalhadamente a arquitetura de um sistema."
+    )
+
+    assistant.process_message("Olá!")
+
+    assert assistant.last_task_interpretation is None
