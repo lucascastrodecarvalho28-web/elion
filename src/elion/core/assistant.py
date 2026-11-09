@@ -8,6 +8,7 @@ from elion.core.execution.metadata import ExecutionMetadata
 from elion.core.usage.models import TokenUsage
 from elion.core.usage.pricing_registry import PricingRegistry
 from elion.core.conversation.manager import SessionManager
+from elion.core.conversation.config import create_conversation_storage
 from elion.core.conversation.models import ConversationMessage
 
 from elion.core.errors import (
@@ -37,7 +38,11 @@ class ElionAssistant:
         self.pricing_registry = pricing_registry
         self.model_router = model_router
         self.task_interpreter = task_interpreter or TaskInterpreter()
-        self.session_manager = session_manager or SessionManager()
+        self.session_manager = (
+            session_manager
+            if session_manager is not None
+            else SessionManager(storage=create_conversation_storage())
+        )
         self.last_task_interpretation: TaskInterpretation | None = None
         self.last_provider_id: str | None = None
         self.last_execution_metadata: ExecutionMetadata | None = None
@@ -127,15 +132,13 @@ class ElionAssistant:
                     "O provedor retornou uma resposta inválida."
                 )
 
-            self.session_manager.add_message(
+            self.session_manager.add_messages(
                 user_id,
                 session.session_id,
-                ConversationMessage(role="user", content=message),
-            )
-            self.session_manager.add_message(
-                user_id,
-                session.session_id,
-                ConversationMessage(role="assistant", content=response),
+                [
+                    ConversationMessage(role="user", content=message),
+                    ConversationMessage(role="assistant", content=response),
+                ],
             )
 
             execution_status = "success"

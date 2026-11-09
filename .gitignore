@@ -223,3 +223,5 @@ __marimo__/
 .env
 .env.*
 !.env.example
+data/*.db
+data/*.sqlite3

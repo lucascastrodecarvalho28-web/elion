@@ -82,17 +82,47 @@ class SessionManager:
         session_id: str,
         message: ConversationMessage,
     ) -> None:
+        self.add_messages(user_id, session_id, [message])
+
+    def add_messages(
+        self,
+        user_id: str,
+        session_id: str,
+        messages: list[ConversationMessage],
+    ) -> None:
+        """Adiciona várias mensagens e salva a sessão em uma operação."""
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("A lista de mensagens não pode ser vazia.")
+
+        if not all(
+            isinstance(message, ConversationMessage)
+            for message in messages
+        ):
+            raise TypeError("Todas as mensagens precisam ser válidas.")
+
         with self._lock:
             session = self.get_session(user_id, session_id)
-            session.add_message(message)
 
-            if len(session.messages) > self.max_messages:
-                del session.messages[:-self.max_messages]
+            original_messages = list(session.messages)
 
-                if session.messages and session.messages[0].role == "assistant":
-                    session.messages.pop(0)
+            try:
+                for message in messages:
+                    session.add_message(message)
 
-            self.storage.save_session(session)
+                if len(session.messages) > self.max_messages:
+                    del session.messages[:-self.max_messages]
+
+                    if (
+                        session.messages
+                        and session.messages[0].role == "assistant"
+                    ):
+                        session.messages.pop(0)
+
+                self.storage.save_session(session)
+
+            except Exception:
+                session.messages = original_messages
+                raise
 
     def get_history(
         self,
@@ -102,6 +132,23 @@ class SessionManager:
         with self._lock:
             session = self.get_session(user_id, session_id)
             return list(session.messages)
+
+    def delete_session(self, user_id: str, session_id: str) -> bool:
+        """Exclui uma sessão somente se pertencer ao usuário."""
+        with self._lock:
+            self.get_session(user_id, session_id)
+            return self.storage.delete_session(session_id)
+
+    def delete_user(self, user_id: str) -> bool:
+        """Exclui todas as sessões pertencentes ao usuário."""
+        self._validate_user_id(user_id)
+        with self._lock:
+            return self.storage.delete_user(user_id)
+
+    def close(self) -> None:
+        """Encerra o armazenamento associado ao gerenciador."""
+        with self._lock:
+            self.storage.close()
 
     @staticmethod
     def _validate_user_id(user_id: str) -> None:
