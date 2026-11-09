@@ -114,3 +114,23 @@ def test_usage_invalido_nao_registra_tokens(provider):
     provider.generate_response("Olá!")
 
     assert provider.last_usage is None
+
+
+def test_modelo_padrao_continua_pro(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "chave-de-teste")
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+
+    provider = DeepSeekAIProvider()
+
+    assert provider.model == "deepseek-v4-pro"
+    assert provider.model_name == "deepseek-v4-pro"
+
+
+def test_modelo_flash_pode_ser_configurado(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-flash")
+
+    provider = DeepSeekAIProvider()
+
+    assert provider.model == "deepseek-flash"
+    assert provider.model_name == "deepseek-flash"

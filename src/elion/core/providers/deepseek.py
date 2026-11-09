@@ -42,7 +42,8 @@ class DeepSeekAIProvider(BaseAIProvider):
             max_retries=0,
         )
 
-        self.model = "deepseek-v4-pro"
+        self.model_name = os.getenv("DEEPSEEK_MODEL", type(self).model_name)
+        self.model = self.model_name
         self.last_usage = None
 
     def generate_response(self, message: str) -> str:
