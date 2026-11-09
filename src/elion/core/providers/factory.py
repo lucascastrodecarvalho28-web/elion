@@ -1,6 +1,7 @@
 from elion.core.providers.base import BaseAIProvider
 from elion.core.providers.mock import MockAIProvider
 from elion.core.providers.deepseek import DeepSeekAIProvider
+from elion.core.providers.gemini import GeminiAIProvider
 
 
 _PROVIDERS: dict[str, type[BaseAIProvider]] = {}
@@ -53,3 +54,4 @@ def list_providers() -> tuple[str, ...]:
 
 register_provider("mock", MockAIProvider)
 register_provider("deepseek", DeepSeekAIProvider)
+register_provider("gemini", GeminiAIProvider)

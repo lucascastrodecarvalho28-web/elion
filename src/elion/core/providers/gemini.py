@@ -1,0 +1,113 @@
+import os
+
+from google import genai
+from google.genai import errors as genai_errors
+
+from elion.core.errors import (
+    ProviderAuthenticationError,
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+)
+from elion.core.providers.base import BaseAIProvider
+from elion.core.usage.models import TokenUsage
+
+
+class GeminiAIProvider(BaseAIProvider):
+    """Provider de inteligência artificial usando a API Gemini."""
+
+    provider_name = "gemini"
+    model_name = "gemini-2.5-flash"
+
+    def __init__(self):
+        api_key = os.getenv("GEMINI_API_KEY")
+
+        if not api_key:
+            raise ValueError(
+                "A variável de ambiente GEMINI_API_KEY não foi configurada."
+            )
+
+        self.client = genai.Client(api_key=api_key)
+        self.model_name = os.getenv("GEMINI_MODEL", type(self).model_name)
+        self.model = self.model_name
+        self.last_usage = None
+
+    def generate_response(self, message: str) -> str:
+        self.last_usage = None
+
+        try:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=message,
+            )
+
+        except genai_errors.APIError as error:
+            status = getattr(error, "code", None)
+
+            if status in (401, 403):
+                raise ProviderAuthenticationError(
+                    "Falha de autenticação com o Gemini."
+                ) from None
+
+            if status == 429:
+                raise ProviderRateLimitError(
+                    "Limite de requisições do Gemini atingido."
+                ) from None
+
+            if status in (408, 504):
+                raise ProviderTimeoutError(
+                    "Tempo limite excedido ao consultar o Gemini."
+                ) from None
+
+            if isinstance(status, int) and status >= 500:
+                raise ProviderConnectionError(
+                    "O serviço Gemini está temporariamente indisponível."
+                ) from None
+
+            raise ProviderResponseError(
+                "O Gemini retornou um erro na solicitação."
+            ) from None
+
+        except TimeoutError:
+            raise ProviderTimeoutError(
+                "Tempo limite excedido ao consultar o Gemini."
+            ) from None
+
+        except ConnectionError:
+            raise ProviderConnectionError(
+                "Não foi possível conectar ao Gemini."
+            ) from None
+
+        content = getattr(response, "text", None)
+
+        if not isinstance(content, str) or not content.strip():
+            raise ProviderResponseError(
+                "O Gemini retornou uma resposta vazia ou inválida."
+            )
+
+        usage = getattr(response, "usage_metadata", None)
+
+        if usage is not None:
+            input_tokens = getattr(usage, "prompt_token_count", None)
+            output_tokens = getattr(usage, "candidates_token_count", None)
+
+            valid_input = (
+                isinstance(input_tokens, int)
+                and not isinstance(input_tokens, bool)
+                and input_tokens >= 0
+            )
+
+            valid_output = (
+                isinstance(output_tokens, int)
+                and not isinstance(output_tokens, bool)
+                and output_tokens >= 0
+            )
+
+            if valid_input and valid_output:
+                self.last_usage = TokenUsage(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
+
+        return content
