@@ -1,9 +1,9 @@
 # ELION
 # Arquitetura Técnica
 
-**Versão:** 0.1  
-**Data:** 3 de novembro de 2026  
-**Status:** Arquitetura inicial proposta
+**Versão:** 0.2
+**Data:** 10 de novembro de 2026
+**Status:** Arquitetura inicial parcialmente implementada
 
 ## 1. Objetivo
 
@@ -226,3 +226,32 @@ Toda alteração arquitetural relevante deverá ser analisada, testada e documen
 As decisões aprovadas deverão ser refletidas nesta documentação.
 
 **Princípio técnico:** o ELION deverá manter seu núcleo, memória, permissões e ferramentas independentes dos modelos de inteligência artificial utilizados.
+
+## 13. Implementação atual da interface Telegram
+
+A interface Telegram foi implementada como adaptador externo
+ao núcleo ELION.
+
+Componentes:
+- `src/elion/interfaces/telegram.py`: adaptador.
+- `main_telegram.py`: inicializador.
+- `ElionAssistant`: processamento central.
+- `SessionManager`: gerenciamento das sessões.
+- `SQLiteConversationStorage`: memória persistente.
+
+Fluxo:
+1. Recebimento da atualização.
+2. Verificação de conversa privada.
+3. Verificação do ID na lista de autorizados.
+4. Identificação interna `telegram:<ID>`.
+5. Encaminhamento ao ElionAssistant.
+6. Envio da resposta ao usuário.
+
+As chamadas ao núcleo são serializadas no MVP devido ao estado
+mutável compartilhado nos metadados de execução.
+
+O inicializador seleciona o provedor por `ELION_PROVIDER`,
+cria o SQLite e encerra o armazenamento ao finalizar.
+
+A conexão real com Telegram e o uso de APIs reais ainda
+aguardam validação operacional.

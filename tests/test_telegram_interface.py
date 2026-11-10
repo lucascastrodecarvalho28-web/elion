@@ -1,0 +1,188 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from elion.core.assistant import ElionAssistant
+from elion.interfaces.telegram import (
+    TelegramInterface,
+    create_telegram_application,
+    parse_allowed_user_ids,
+    split_message,
+)
+
+
+def make_update(user_id=123, chat_type="private", text="Olá, ELION!"):
+    reply = AsyncMock()
+    message = SimpleNamespace(text=text, reply_text=reply)
+
+    update = SimpleNamespace(
+        effective_message=message,
+        effective_user=SimpleNamespace(id=user_id),
+        effective_chat=SimpleNamespace(type=chat_type),
+    )
+
+    return update, reply
+
+
+def make_interface():
+    assistant = ElionAssistant()
+    assistant.process_message = Mock(return_value="Resposta de teste.")
+
+    interface = TelegramInterface(
+        assistant=assistant,
+        allowed_user_ids=frozenset({123}),
+    )
+
+    return interface, assistant
+
+
+def test_parse_allowed_user_ids():
+    assert parse_allowed_user_ids("123, 456") == frozenset({123, 456})
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", " ", "abc", "123,abc", "0", "-123", "123,,456"],
+)
+def test_parse_allowed_user_ids_invalidos(value):
+    with pytest.raises(ValueError):
+        parse_allowed_user_ids(value)
+
+
+def test_split_message():
+    parts = split_message("A" * 9000)
+
+    assert len(parts) == 3
+    assert "".join(parts) == "A" * 9000
+    assert all(len(part) <= 4096 for part in parts)
+
+
+def test_split_message_limite_invalido():
+    with pytest.raises(ValueError):
+        split_message("Texto", limit=0)
+
+
+def test_interface_rejeita_lista_vazia():
+    with pytest.raises(ValueError):
+        TelegramInterface(ElionAssistant(), frozenset())
+
+
+def test_interface_rejeita_id_booleano():
+    with pytest.raises(ValueError):
+        TelegramInterface(ElionAssistant(), frozenset({True}))
+
+
+def test_usuario_autorizado():
+    interface, assistant = make_interface()
+    update, reply = make_update()
+
+    asyncio.run(interface.handle_message(update, None))
+
+    assistant.process_message.assert_called_once_with(
+        "Olá, ELION!",
+        user_id="telegram:123",
+    )
+    reply.assert_awaited_once_with("Resposta de teste.")
+
+
+def test_usuario_nao_autorizado():
+    interface, assistant = make_interface()
+    update, reply = make_update(user_id=999)
+
+    asyncio.run(interface.handle_message(update, None))
+
+    assistant.process_message.assert_not_called()
+    reply.assert_awaited_once_with("Acesso não autorizado.")
+
+
+def test_grupo_ignorado():
+    interface, assistant = make_interface()
+    update, reply = make_update(chat_type="group")
+
+    asyncio.run(interface.handle_message(update, None))
+
+    assistant.process_message.assert_not_called()
+    reply.assert_not_awaited()
+
+
+def test_mensagem_sem_texto_ignorada():
+    interface, assistant = make_interface()
+    update, reply = make_update(text=None)
+
+    asyncio.run(interface.handle_message(update, None))
+
+    assistant.process_message.assert_not_called()
+    reply.assert_not_awaited()
+
+
+def test_update_incompleto_ignorado():
+    interface, assistant = make_interface()
+
+    update = SimpleNamespace(
+        effective_message=None,
+        effective_user=None,
+        effective_chat=None,
+    )
+
+    asyncio.run(interface.handle_message(update, None))
+
+    assistant.process_message.assert_not_called()
+
+
+def test_resposta_longa_dividida():
+    interface, assistant = make_interface()
+    assistant.process_message.return_value = "B" * 9000
+    update, reply = make_update()
+
+    asyncio.run(interface.handle_message(update, None))
+
+    assert reply.await_count == 3
+
+    parts = [call.args[0] for call in reply.await_args_list]
+
+    assert "".join(parts) == "B" * 9000
+    assert all(len(part) <= 4096 for part in parts)
+
+
+def test_erro_no_assistant():
+    interface, assistant = make_interface()
+    assistant.process_message.side_effect = RuntimeError("Erro interno")
+    update, reply = make_update()
+
+    asyncio.run(interface.handle_message(update, None))
+
+    reply.assert_awaited_once_with(
+        "O ELION encontrou um erro ao processar sua mensagem."
+    )
+
+
+def test_falha_ao_enviar_resposta():
+    interface, assistant = make_interface()
+    update, reply = make_update()
+    reply.side_effect = RuntimeError("Falha simulada")
+
+    asyncio.run(interface.handle_message(update, None))
+
+    reply.assert_awaited_once()
+
+
+def test_factory_rejeita_token_vazio():
+    with pytest.raises(ValueError):
+        create_telegram_application(
+            ElionAssistant(),
+            "",
+            frozenset({123}),
+        )
+
+
+def test_factory_cria_aplicacao():
+    application = create_telegram_application(
+        ElionAssistant(),
+        "123456:TEST_TOKEN",
+        frozenset({123}),
+    )
+
+    assert application is not None
+    assert len(application.handlers[0]) == 1
