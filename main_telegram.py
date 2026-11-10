@@ -7,6 +7,7 @@ from elion.core.conversation.config import get_database_path
 from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
 from elion.core.providers.factory import create_provider, list_providers
+from elion.core.security.logging import install_secret_redaction
 from elion.interfaces.telegram import (
     create_telegram_application,
     parse_allowed_user_ids,
@@ -76,6 +77,8 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    install_secret_redaction()
 
     try:
         iniciar_elion_telegram()
