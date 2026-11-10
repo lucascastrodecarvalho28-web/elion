@@ -1,5 +1,7 @@
 import os
 
+import httpx
+
 from google import genai
 from google.genai import errors as genai_errors
 
@@ -28,7 +30,24 @@ class GeminiAIProvider(BaseAIProvider):
                 "A variável de ambiente GEMINI_API_KEY não foi configurada."
             )
 
-        self.client = genai.Client(api_key=api_key)
+        try:
+            timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "60000"))
+        except ValueError:
+            raise ValueError(
+                "GEMINI_TIMEOUT_MS precisa ser um número inteiro."
+            ) from None
+
+        if timeout_ms <= 0:
+            raise ValueError(
+                "GEMINI_TIMEOUT_MS precisa ser maior que zero."
+            )
+
+        self.timeout_ms = timeout_ms
+
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=genai.types.HttpOptions(timeout=timeout_ms),
+        )
         self.model_name = os.getenv("GEMINI_MODEL", type(self).model_name)
         self.model = self.model_name
         self.last_usage = None
@@ -101,6 +120,16 @@ class GeminiAIProvider(BaseAIProvider):
 
             raise ProviderResponseError(
                 "O Gemini retornou um erro na solicitação."
+            ) from None
+
+        except httpx.TimeoutException:
+            raise ProviderTimeoutError(
+                "Tempo limite excedido ao consultar o Gemini."
+            ) from None
+
+        except httpx.ConnectError:
+            raise ProviderConnectionError(
+                "Não foi possível conectar ao Gemini."
             ) from None
 
         except TimeoutError:

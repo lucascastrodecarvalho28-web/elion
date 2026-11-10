@@ -25,10 +25,14 @@ def fake_gemini_client(monkeypatch):
         )
     )
 
+    def fake_client(*, api_key, http_options):
+        client.http_options = http_options
+        return client
+
     monkeypatch.setattr(
         gemini_module.genai,
         "Client",
-        lambda api_key: client,
+        fake_client,
     )
 
     return client
@@ -80,3 +84,42 @@ def test_gemini_gera_resposta_e_registra_tokens(
         input_tokens=10,
         output_tokens=20,
     )
+
+
+def test_gemini_configura_timeout_padrao(
+    monkeypatch,
+    fake_gemini_client,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.delenv("GEMINI_TIMEOUT_MS", raising=False)
+
+    provider = gemini_module.GeminiAIProvider()
+
+    assert provider.timeout_ms == 60000
+    assert fake_gemini_client.http_options.timeout == 60000
+
+
+def test_gemini_permite_configurar_timeout(
+    monkeypatch,
+    fake_gemini_client,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("GEMINI_TIMEOUT_MS", "30000")
+
+    provider = gemini_module.GeminiAIProvider()
+
+    assert provider.timeout_ms == 30000
+    assert fake_gemini_client.http_options.timeout == 30000
+
+
+@pytest.mark.parametrize("value", ["0", "-100", "invalido"])
+def test_gemini_rejeita_timeout_invalido(
+    monkeypatch,
+    fake_gemini_client,
+    value,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("GEMINI_TIMEOUT_MS", value)
+
+    with pytest.raises(ValueError, match="GEMINI_TIMEOUT_MS"):
+        gemini_module.GeminiAIProvider()
