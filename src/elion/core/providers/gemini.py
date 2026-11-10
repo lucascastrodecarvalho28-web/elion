@@ -18,7 +18,7 @@ class GeminiAIProvider(BaseAIProvider):
     """Provider de inteligência artificial usando a API Gemini."""
 
     provider_name = "gemini"
-    model_name = "gemini-2.5-flash"
+    model_name = "gemini-3.5-flash"
 
     def __init__(self):
         api_key = os.getenv("GEMINI_API_KEY")
