@@ -39,6 +39,11 @@ class ModelRouter:
                     "Todos os elementos precisam herdar de BaseAIProvider."
                 )
 
+        provider_ids = [provider.provider_id for provider in providers]
+
+        if len(provider_ids) != len(set(provider_ids)):
+            raise ValueError("Não são permitidos providers com provider_id duplicado.")
+
         self._providers = tuple(providers)
         self._catalog = catalog
         self._availability_registry = availability_registry
@@ -383,43 +388,107 @@ class ModelRouter:
 
         return tuple(candidates)
 
-    def select_for_task(self, profile: TaskProfile) -> BaseAIProvider:
-        """Seleciona um provider conforme o perfil e as métricas disponíveis."""
+    def select_candidates_for_task_adaptive(
+        self,
+        profile: TaskProfile,
+    ) -> tuple[BaseAIProvider, ...]:
+        """Retorna os providers elegíveis ordenados pela política adaptativa."""
+
+        if not isinstance(profile, TaskProfile):
+            raise TypeError("profile precisa ser um TaskProfile.")
 
         candidates = self.select_candidates_for_task(profile)
         strategy = AdaptivePolicy().select_strategy(profile)
 
         candidates_with_metrics = []
+        metrics_by_provider = {}
 
         for provider in candidates:
             entry = self._catalog.describe(provider)
 
-            if strategy in {"economy", "balanced"} and entry.pricing is None:
-                continue
+            cost = None
+            latency_ms = None
+
+            if strategy in {"economy", "balanced"}:
+                if entry.pricing is None:
+                    continue
+
+                cost = calculate_cost(
+                    profile.estimated_usage,
+                    entry.pricing,
+                )
 
             if strategy in {"speed", "balanced"}:
                 if self._latency_registry is None:
                     continue
 
-                if self._latency_registry.get_average(provider.provider_id) is None:
+                latency_ms = self._latency_registry.get_average(
+                    provider.provider_id
+                )
+
+                if latency_ms is None:
                     continue
 
             candidates_with_metrics.append(provider)
+            metrics_by_provider[provider.provider_id] = ModelMetrics(
+                provider_id=provider.provider_id,
+                cost=cost,
+                latency_ms=latency_ms,
+            )
 
-        # Sem métricas completas, não inventa pontuações:
-        # utiliza o primeiro provider elegível pela ordem cadastrada.
+        # Providers sem métricas permanecem disponíveis para fallback,
+        # mas ficam depois dos candidatos que podem ser classificados.
+        unranked = tuple(
+            provider
+            for provider in candidates
+            if provider not in candidates_with_metrics
+        )
+
         if not candidates_with_metrics:
-            return candidates[0]
+            return candidates
 
-        filtered_router = ModelRouter(
-            providers=candidates_with_metrics,
-            catalog=self._catalog,
-            availability_registry=self._availability_registry,
-            latency_registry=self._latency_registry,
-        )
+        if strategy == "economy":
+            ranked_providers = sorted(
+                candidates_with_metrics,
+                key=lambda provider: (
+                    metrics_by_provider[provider.provider_id].cost
+                ),
+            )
+            return tuple(ranked_providers) + unranked
 
-        return filtered_router.select_adaptive(
-            required_capabilities=list(profile.required_capabilities),
-            estimated_usage=profile.estimated_usage,
-            strategy=strategy,
-        )
+        if strategy == "speed":
+            ranked_providers = sorted(
+                candidates_with_metrics,
+                key=lambda provider: (
+                    metrics_by_provider[provider.provider_id].latency_ms
+                ),
+            )
+            return tuple(ranked_providers) + unranked
+
+        if strategy == "balanced":
+            ranked = score_models(
+                [
+                    metrics_by_provider[provider.provider_id]
+                    for provider in candidates_with_metrics
+                ],
+                ScoringWeights(),
+            )
+
+            providers_by_id = {
+                provider.provider_id: provider
+                for provider in candidates_with_metrics
+            }
+
+            ranked_providers = tuple(
+                providers_by_id[item.provider_id]
+                for item in ranked
+            )
+            return ranked_providers + unranked
+
+        raise ValueError("Estratégia adaptativa desconhecida.")
+
+    def select_for_task(self, profile: TaskProfile) -> BaseAIProvider:
+        """Seleciona o primeiro provider da lista adaptativamente ordenada."""
+
+        candidates = self.select_candidates_for_task_adaptive(profile)
+        return candidates[0]

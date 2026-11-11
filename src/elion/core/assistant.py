@@ -10,6 +10,7 @@ from elion.core.usage.pricing_registry import PricingRegistry
 from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.config import create_conversation_storage
 from elion.core.conversation.models import ConversationMessage
+from elion.core.recovery.executor import RecoveryExecutor
 
 from elion.core.errors import (
     ProviderError,
@@ -33,6 +34,7 @@ class ElionAssistant:
         model_router: ModelRouter | None = None,
         task_interpreter: TaskInterpreter | None = None,
         session_manager: SessionManager | None = None,
+        recovery_executor: RecoveryExecutor | None = None,
     ):
         self.provider = provider
         self.pricing_registry = pricing_registry
@@ -43,10 +45,7 @@ class ElionAssistant:
             if session_manager is not None
             else SessionManager(storage=create_conversation_storage())
         )
-        self.last_task_interpretation: TaskInterpretation | None = None
-        self.last_provider_id: str | None = None
-        self.last_execution_metadata: ExecutionMetadata | None = None
-
+        self.recovery_executor = recovery_executor or RecoveryExecutor()
     def process_message(
         self,
         message: str,
@@ -68,6 +67,9 @@ class ElionAssistant:
         if not isinstance(user_id, str) or not user_id.strip():
             return "Erro: identificador do usuário inválido."
 
+        self.last_provider_id = None
+        self.last_execution_metadata = None
+
         try:
             session = (
                 self.session_manager.get_or_create_main_session(user_id)
@@ -86,33 +88,43 @@ class ElionAssistant:
         execution_status = "error"
         execution_provider_id = None
         selected_provider = None
+        candidates = ()
 
         try:
             if self.model_router is not None:
                 if task_profile is not None:
                     profile = task_profile
-                    self.last_task_interpretation = None
                 else:
                     interpretation = self.task_interpreter.interpret(message)
                     self.last_task_interpretation = interpretation
 
-                    # Sem fallback de IA nesta etapa: classificações incertas
-                    # usam um perfil neutro, sem assumir capacidades.
                     profile = (
                         interpretation.profile
                         if not interpretation.needs_ai
                         else TaskProfile()
                     )
 
-                selected_provider = self.model_router.select_for_task(profile)
+                candidates = (
+                    self.model_router.select_candidates_for_task_adaptive(
+                        profile
+                    )
+                )
+
+                if not candidates:
+                    raise LookupError("Nenhum provider disponível.")
+
+                selected_provider = candidates[0]
             else:
                 selected_provider = self.provider
+                candidates = (selected_provider,)
 
-            execution_provider_id = selected_provider.provider_id
-            self.last_provider_id = execution_provider_id
+            for candidate in candidates:
+                if hasattr(candidate, "last_usage"):
+                    candidate.last_usage = None
 
-            if hasattr(selected_provider, "last_usage"):
-                selected_provider.last_usage = None
+            if self.model_router is None:
+                execution_provider_id = selected_provider.provider_id
+                self.last_provider_id = execution_provider_id
 
             history = self.session_manager.get_history(
                 user_id,
@@ -125,12 +137,39 @@ class ElionAssistant:
             ]
             conversation.append({"role": "user", "content": message})
 
-            response = selected_provider.generate_conversation(conversation)
-
-            if not isinstance(response, str) or not response.strip():
-                raise ProviderResponseError(
-                    "O provedor retornou uma resposta inválida."
+            if self.model_router is not None:
+                result = self.recovery_executor.execute(
+                    candidates,
+                    conversation,
                 )
+
+                response = result.response
+                execution_provider_id = result.provider_id
+
+                selected_provider = next(
+                    (
+                        candidate
+                        for candidate in candidates
+                        if candidate.provider_id == result.provider_id
+                    ),
+                    None,
+                )
+
+                if selected_provider is None:
+                    raise ProviderResponseError(
+                        "O executor retornou um provider desconhecido."
+                    )
+            else:
+                response = selected_provider.generate_conversation(
+                    conversation
+                )
+
+                if not isinstance(response, str) or not response.strip():
+                    raise ProviderResponseError(
+                        "O provedor retornou uma resposta inválida."
+                    )
+
+            self.last_provider_id = execution_provider_id
 
             self.session_manager.add_messages(
                 user_id,
@@ -147,34 +186,88 @@ class ElionAssistant:
         except LookupError:
             return "Não foi possível encontrar um modelo de IA disponível para esta tarefa."
 
-        except ProviderAuthenticationError:
-            return "Não foi possível autenticar com o provedor de IA."
+        except ProviderError as error:
+            error_provider_id = getattr(
+                error,
+                "elion_provider_id",
+                None,
+            )
 
-        except ProviderConnectionError:
-            return "Não foi possível conectar ao provedor de IA."
+            if error_provider_id is not None:
+                execution_provider_id = error_provider_id
+                selected_provider = next(
+                    (
+                        candidate
+                        for candidate in candidates
+                        if candidate.provider_id == error_provider_id
+                    ),
+                    selected_provider,
+                )
 
-        except ProviderTimeoutError:
-            return "O provedor de IA demorou demais para responder."
+            self.last_provider_id = execution_provider_id
 
-        except ProviderRateLimitError:
-            return "O provedor de IA atingiu o limite de requisições. Tente novamente mais tarde."
+            if isinstance(error, ProviderAuthenticationError):
+                return "Não foi possível autenticar com o provedor de IA."
 
-        except ProviderResponseError:
-            return "O provedor de IA retornou uma resposta inválida."
+            if isinstance(error, ProviderConnectionError):
+                return "Não foi possível conectar ao provedor de IA."
 
-        except ProviderError:
+            if isinstance(error, ProviderTimeoutError):
+                return "O provedor de IA demorou demais para responder."
+
+            if isinstance(error, ProviderRateLimitError):
+                return "O provedor de IA atingiu o limite de requisições. Tente novamente mais tarde."
+
+            if isinstance(error, ProviderResponseError):
+                return "O provedor de IA retornou uma resposta inválida."
+
             return "Ocorreu um erro ao processar sua solicitação com o provedor de IA."
+
+        except Exception as error:
+            error_provider_id = getattr(
+                error,
+                "elion_provider_id",
+                None,
+            )
+
+            if error_provider_id is not None:
+                matching_provider = next(
+                    (
+                        candidate
+                        for candidate in candidates
+                        if candidate.provider_id == error_provider_id
+                    ),
+                    None,
+                )
+
+                if matching_provider is not None:
+                    execution_provider_id = error_provider_id
+                    selected_provider = matching_provider
+                    self.last_provider_id = error_provider_id
+
+            raise
+
         finally:
             usage = getattr(selected_provider, "last_usage", None)
             input_tokens = getattr(usage, "input_tokens", None)
             output_tokens = getattr(usage, "output_tokens", None)
 
-            if not isinstance(input_tokens, int) or isinstance(input_tokens, bool) or input_tokens < 0:
+            if (
+                not isinstance(input_tokens, int)
+                or isinstance(input_tokens, bool)
+                or input_tokens < 0
+            ):
                 input_tokens = None
-            if not isinstance(output_tokens, int) or isinstance(output_tokens, bool) or output_tokens < 0:
+
+            if (
+                not isinstance(output_tokens, int)
+                or isinstance(output_tokens, bool)
+                or output_tokens < 0
+            ):
                 output_tokens = None
 
             estimated_cost = None
+
             if (
                 self.pricing_registry is not None
                 and execution_provider_id is not None
@@ -193,12 +286,13 @@ class ElionAssistant:
                     estimated_cost = None
 
             self.last_execution_metadata = ExecutionMetadata(
-                    provider_id=execution_provider_id,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    estimated_cost=estimated_cost,
-                    duration_ms=max(0, int((perf_counter() - started_at) * 1000)),
-                    status=execution_status,
-                )
-
-
+                provider_id=execution_provider_id,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                estimated_cost=estimated_cost,
+                duration_ms=max(
+                    0,
+                    int((perf_counter() - started_at) * 1000),
+                ),
+                status=execution_status,
+            )

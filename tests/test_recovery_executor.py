@@ -1,0 +1,551 @@
+from unittest.mock import MagicMock
+
+import pytest
+
+from elion.core.errors import (
+    ProviderAuthenticationError,
+    ProviderConnectionError,
+    ProviderRateLimitError,
+    ProviderTimeoutError,
+)
+from elion.core.recovery.circuit_breaker import CircuitBreaker
+from elion.core.recovery.executor import RecoveryExecutor
+from elion.core.recovery.policy import RecoveryPolicy
+
+
+class FakeProvider:
+    def __init__(self, provider_id, responses):
+        self.provider_id = provider_id
+        self.responses = list(responses)
+        self.calls = 0
+
+    def generate_conversation(self, conversation):
+        self.calls += 1
+        result = self.responses.pop(0)
+
+        if isinstance(result, Exception):
+            raise result
+
+        return result
+
+
+@pytest.fixture
+def policy():
+    return RecoveryPolicy(max_retries=1)
+
+
+@pytest.fixture
+def conversation():
+    return [{"role": "user", "content": "Olá, ELION!"}]
+
+
+def test_executor_usa_provider_prioritario(policy, conversation):
+    primary = FakeProvider("primary:model", ["Resposta principal"])
+    fallback = FakeProvider("fallback:model", ["Resposta alternativa"])
+
+    executor = RecoveryExecutor(policy=policy)
+
+    result = executor.execute(
+        providers=[primary, fallback],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta principal"
+    assert result.provider_id == "primary:model"
+    assert primary.calls == 1
+    assert fallback.calls == 0
+
+
+def test_executor_repete_apos_erro_de_conexao(policy, conversation):
+    primary = FakeProvider(
+        "primary:model",
+        [
+            ProviderConnectionError("Falha temporária"),
+            "Resposta recuperada",
+        ],
+    )
+
+    executor = RecoveryExecutor(policy=policy)
+
+    result = executor.execute(
+        providers=[primary],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta recuperada"
+    assert result.provider_id == "primary:model"
+    assert primary.calls == 2
+
+
+def test_executor_repete_apos_timeout(policy, conversation):
+    primary = FakeProvider(
+        "primary:model",
+        [
+            ProviderTimeoutError("Tempo excedido"),
+            "Resposta recuperada",
+        ],
+    )
+
+    executor = RecoveryExecutor(policy=policy)
+
+    result = executor.execute(
+        providers=[primary],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta recuperada"
+    assert primary.calls == 2
+
+
+def test_executor_faz_fallback_apos_falhas_de_conexao(
+    policy, conversation
+):
+    primary = FakeProvider(
+        "primary:model",
+        [
+            ProviderConnectionError("Falha 1"),
+            ProviderConnectionError("Falha 2"),
+        ],
+    )
+    fallback = FakeProvider("fallback:model", ["Resposta alternativa"])
+
+    executor = RecoveryExecutor(policy=policy)
+
+    result = executor.execute(
+        providers=[primary, fallback],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta alternativa"
+    assert result.provider_id == "fallback:model"
+    assert primary.calls == 2
+    assert fallback.calls == 1
+
+
+def test_executor_faz_fallback_imediato_em_rate_limit(
+    policy, conversation
+):
+    primary = FakeProvider(
+        "primary:model",
+        [ProviderRateLimitError("Limite atingido")],
+    )
+    fallback = FakeProvider("fallback:model", ["Resposta alternativa"])
+
+    executor = RecoveryExecutor(policy=policy)
+
+    result = executor.execute(
+        providers=[primary, fallback],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta alternativa"
+    assert primary.calls == 1
+    assert fallback.calls == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProviderAuthenticationError("Credencial inválida"),
+    ],
+)
+def test_executor_nao_faz_fallback_em_erro_de_autenticacao(
+    policy, conversation, error
+):
+    primary = FakeProvider("primary:model", [error])
+    fallback = FakeProvider("fallback:model", ["Não deveria executar"])
+
+    executor = RecoveryExecutor(policy=policy)
+
+    with pytest.raises(ProviderAuthenticationError):
+        executor.execute(
+            providers=[primary, fallback],
+            conversation=conversation,
+        )
+
+    assert primary.calls == 1
+    assert fallback.calls == 0
+
+
+def test_executor_pula_provider_com_circuito_aberto(
+    policy, conversation
+):
+    primary = FakeProvider("primary:model", ["Não deveria executar"])
+    fallback = FakeProvider("fallback:model", ["Resposta alternativa"])
+
+    breaker = CircuitBreaker(failure_threshold=1)
+    breaker.record_failure()
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    result = executor.execute(
+        providers=[primary, fallback],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta alternativa"
+    assert primary.calls == 0
+    assert fallback.calls == 1
+
+
+def test_executor_fecha_circuito_apos_sucesso(
+    policy, conversation
+):
+    provider = FakeProvider("primary:model", ["Resposta válida"])
+    breaker = CircuitBreaker(failure_threshold=1)
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    result = executor.execute(
+        providers=[provider],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta válida"
+    assert breaker.failure_count == 0
+
+
+def test_executor_nao_tenta_provider_sem_candidatos(
+    policy, conversation
+):
+    executor = RecoveryExecutor(policy=policy)
+
+    with pytest.raises(LookupError):
+        executor.execute(
+            providers=[],
+            conversation=conversation,
+        )
+
+
+def test_executor_nao_modifica_historico_recebido(
+    policy, conversation
+):
+    original = [message.copy() for message in conversation]
+    provider = FakeProvider("primary:model", ["Resposta válida"])
+
+    executor = RecoveryExecutor(policy=policy)
+
+    executor.execute(
+        providers=[provider],
+        conversation=conversation,
+    )
+
+    assert conversation == original
+
+
+def test_circuito_abre_durante_retry_e_impede_nova_chamada(
+    policy, conversation
+):
+    primary = FakeProvider(
+        "primary:model",
+        [
+            ProviderConnectionError("Falha de conexão"),
+            "Não deveria executar",
+        ],
+    )
+    fallback = FakeProvider(
+        "fallback:model",
+        ["Resposta alternativa"],
+    )
+    breaker = CircuitBreaker(failure_threshold=1)
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    result = executor.execute(
+        providers=[primary, fallback],
+        conversation=conversation,
+    )
+
+    assert result.provider_id == "fallback:model"
+    assert primary.calls == 1
+    assert fallback.calls == 1
+
+
+def test_executor_recupera_provider_em_half_open(
+    policy, conversation, monkeypatch
+):
+    current_time = [100.0]
+
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: current_time[0],
+    )
+
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=30,
+    )
+    breaker.record_failure()
+
+    current_time[0] += 30
+
+    provider = FakeProvider(
+        "primary:model",
+        ["Resposta após recuperação"],
+    )
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    result = executor.execute(
+        providers=[provider],
+        conversation=conversation,
+    )
+
+    assert result.response == "Resposta após recuperação"
+    assert breaker.state.value == "closed"
+    assert provider.calls == 1
+
+
+def test_falha_em_half_open_reabre_circuito_e_usa_fallback(
+    policy, conversation, monkeypatch
+):
+    current_time = [100.0]
+
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: current_time[0],
+    )
+
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=30,
+    )
+    breaker.record_failure()
+
+    current_time[0] += 30
+
+    primary = FakeProvider(
+        "primary:model",
+        [ProviderConnectionError("Falha durante recuperação")],
+    )
+    fallback = FakeProvider(
+        "fallback:model",
+        ["Resposta alternativa"],
+    )
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    result = executor.execute(
+        providers=[primary, fallback],
+        conversation=conversation,
+    )
+
+    assert result.provider_id == "fallback:model"
+    assert breaker.state.value == "open"
+    assert primary.calls == 1
+    assert fallback.calls == 1
+
+
+def test_circuit_breakers_sao_isolados_por_provider(
+    policy, conversation
+):
+    primary = FakeProvider(
+        "primary:model",
+        ["Não deveria executar"],
+    )
+    secondary = FakeProvider(
+        "secondary:model",
+        ["Resposta do segundo provider"],
+    )
+
+    primary_breaker = CircuitBreaker(failure_threshold=1)
+    secondary_breaker = CircuitBreaker(failure_threshold=1)
+
+    primary_breaker.record_failure()
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={
+            "primary:model": primary_breaker,
+            "secondary:model": secondary_breaker,
+        },
+    )
+
+    result = executor.execute(
+        providers=[primary, secondary],
+        conversation=conversation,
+    )
+
+    assert result.provider_id == "secondary:model"
+    assert primary.calls == 0
+    assert secondary.calls == 1
+    assert primary_breaker.state.value == "open"
+    assert secondary_breaker.state.value == "closed"
+
+
+def test_erro_de_resposta_nao_permite_fallback(
+    policy, conversation
+):
+    from elion.core.errors import ProviderResponseError
+
+    primary = FakeProvider(
+        "primary:model",
+        [ProviderResponseError("Resposta inválida")],
+    )
+    fallback = FakeProvider(
+        "fallback:model",
+        ["Não deveria executar"],
+    )
+
+    executor = RecoveryExecutor(policy=policy)
+
+    with pytest.raises(ProviderResponseError):
+        executor.execute(
+            providers=[primary, fallback],
+            conversation=conversation,
+        )
+
+    assert primary.calls == 1
+    assert fallback.calls == 0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProviderRateLimitError("Limite atingido"),
+        ProviderAuthenticationError("Credencial inválida"),
+    ],
+)
+def test_erro_neutro_libera_tentativa_half_open(
+    policy, conversation, monkeypatch, error
+):
+    current_time = [100.0]
+
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: current_time[0],
+    )
+
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=30,
+    )
+    breaker.record_failure()
+    current_time[0] += 30
+
+    provider = FakeProvider("primary:model", [error])
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    if isinstance(error, ProviderRateLimitError):
+        fallback = FakeProvider(
+            "fallback:model",
+            ["Resposta alternativa"],
+        )
+
+        result = executor.execute(
+            providers=[provider, fallback],
+            conversation=conversation,
+        )
+
+        assert result.provider_id == "fallback:model"
+        assert fallback.calls == 1
+    else:
+        with pytest.raises(ProviderAuthenticationError):
+            executor.execute(
+                providers=[provider],
+                conversation=conversation,
+            )
+
+    assert breaker.state.value == "open"
+    assert breaker.failure_count == 1
+    assert breaker.allow_request() is False
+
+
+def test_erro_generico_libera_tentativa_half_open(
+    policy, conversation, monkeypatch
+):
+    current_time = [100.0]
+
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: current_time[0],
+    )
+
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=30,
+    )
+    breaker.record_failure()
+    current_time[0] += 30
+
+    provider = FakeProvider(
+        "primary:model",
+        [ValueError("Erro inesperado")],
+    )
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    with pytest.raises(ValueError):
+        executor.execute(
+            providers=[provider],
+            conversation=conversation,
+        )
+
+    assert breaker.state.value == "open"
+    assert breaker.failure_count == 1
+
+
+@pytest.mark.parametrize("invalid_response", ["", "   ", None, 123])
+def test_executor_rejeita_resposta_invalida(
+    policy, conversation, invalid_response
+):
+    from elion.core.errors import ProviderResponseError
+
+    primary = FakeProvider("primary:model", [invalid_response])
+    fallback = FakeProvider("fallback:model", ["Não deveria executar"])
+
+    executor = RecoveryExecutor(policy=policy)
+
+    with pytest.raises(ProviderResponseError):
+        executor.execute(
+            providers=[primary, fallback],
+            conversation=conversation,
+        )
+
+    assert primary.calls == 1
+    assert fallback.calls == 0
+
+
+def test_resposta_invalida_nao_abre_circuit_breaker(
+    policy, conversation
+):
+    from elion.core.errors import ProviderResponseError
+
+    provider = FakeProvider("primary:model", [""])
+    breaker = CircuitBreaker(failure_threshold=1)
+
+    executor = RecoveryExecutor(
+        policy=policy,
+        circuit_breakers={"primary:model": breaker},
+    )
+
+    with pytest.raises(ProviderResponseError):
+        executor.execute(
+            providers=[provider],
+            conversation=conversation,
+        )
+
+    assert breaker.state.value == "closed"
+    assert breaker.failure_count == 0

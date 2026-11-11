@@ -1,5 +1,6 @@
 from enum import Enum
 from math import isfinite
+from threading import Lock
 from time import monotonic
 
 
@@ -40,48 +41,65 @@ class CircuitBreaker:
         self.failure_count = 0
         self.opened_at = None
         self._half_open_trial = False
+        self._lock = Lock()
 
     def allow_request(self) -> bool:
-        """Verifica se uma chamada ao provider pode ser realizada."""
+        """Verifica atomicamente se uma chamada pode ser realizada."""
 
-        if self.state is CircuitState.CLOSED:
-            return True
+        with self._lock:
+            if self.state is CircuitState.CLOSED:
+                return True
 
-        if self.state is CircuitState.OPEN:
-            elapsed = monotonic() - self.opened_at
+            if self.state is CircuitState.OPEN:
+                elapsed = monotonic() - self.opened_at
 
-            if elapsed < self.recovery_timeout:
-                return False
+                if elapsed < self.recovery_timeout:
+                    return False
 
-            self.state = CircuitState.HALF_OPEN
-            self._half_open_trial = False
+                self.state = CircuitState.HALF_OPEN
+                self._half_open_trial = False
 
-        if self.state is CircuitState.HALF_OPEN:
-            if self._half_open_trial:
-                return False
+            if self.state is CircuitState.HALF_OPEN:
+                if self._half_open_trial:
+                    return False
 
-            self._half_open_trial = True
-            return True
+                self._half_open_trial = True
+                return True
 
-        return False
+            return False
 
     def record_success(self) -> None:
         """Registra sucesso e fecha o circuito."""
 
-        self.state = CircuitState.CLOSED
-        self.failure_count = 0
-        self.opened_at = None
-        self._half_open_trial = False
+        with self._lock:
+            self.state = CircuitState.CLOSED
+            self.failure_count = 0
+            self.opened_at = None
+            self._half_open_trial = False
+
+    def record_neutral_outcome(self) -> None:
+        """Libera uma tentativa HALF_OPEN sem contabilizar indisponibilidade.
+
+        O circuito volta para OPEN e inicia um novo período de recuperação.
+        Em CLOSED, não altera o estado nem o contador de falhas.
+        """
+
+        with self._lock:
+            if self.state is CircuitState.HALF_OPEN:
+                self.state = CircuitState.OPEN
+                self.opened_at = monotonic()
+                self._half_open_trial = False
 
     def record_failure(self) -> None:
         """Registra falha e abre ou mantém aberto o circuito."""
 
-        self.failure_count += 1
+        with self._lock:
+            self.failure_count += 1
 
-        if (
-            self.state is CircuitState.HALF_OPEN
-            or self.failure_count >= self.failure_threshold
-        ):
-            self.state = CircuitState.OPEN
-            self.opened_at = monotonic()
-            self._half_open_trial = False
+            if (
+                self.state is CircuitState.HALF_OPEN
+                or self.failure_count >= self.failure_threshold
+            ):
+                self.state = CircuitState.OPEN
+                self.opened_at = monotonic()
+                self._half_open_trial = False

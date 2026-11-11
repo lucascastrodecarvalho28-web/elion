@@ -110,3 +110,20 @@ def test_router_rejeita_lista_de_providers_invalida():
 
 
 from elion.core.routing.model_router import ModelRouter
+
+
+def test_router_rejeita_provider_id_duplicado():
+    first = CapableProvider(
+        "gemini",
+        ProviderCapabilities(vision=True),
+    )
+    second = CapableProvider(
+        "gemini",
+        ProviderCapabilities(vision=True),
+    )
+
+    with pytest.raises(ValueError, match="provider_id duplicado"):
+        ModelRouter(
+            providers=[first, second],
+            catalog=create_catalog(),
+        )

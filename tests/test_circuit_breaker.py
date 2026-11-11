@@ -1,4 +1,5 @@
 import pytest
+from threading import Barrier, Thread
 
 from elion.core.recovery.circuit_breaker import (
     CircuitBreaker,
@@ -111,3 +112,36 @@ def test_nao_permite_dois_testes_simultaneos_em_half_open(clock):
 def test_rejeita_configuracao_invalida(kwargs):
     with pytest.raises((TypeError, ValueError)):
         CircuitBreaker(**kwargs)
+
+
+def test_apenas_uma_thread_recebe_autorizacao_em_half_open(clock):
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=30,
+    )
+
+    breaker.record_failure()
+    clock[0] += 30
+
+    total_threads = 20
+    barrier = Barrier(total_threads)
+    results = []
+
+    def tentar_acesso():
+        barrier.wait()
+        results.append(breaker.allow_request())
+
+    threads = [
+        Thread(target=tentar_acesso)
+        for _ in range(total_threads)
+    ]
+
+    for thread in threads:
+        thread.start()
+
+    for thread in threads:
+        thread.join()
+
+    assert results.count(True) == 1
+    assert results.count(False) == total_threads - 1
+    assert breaker.state is CircuitState.HALF_OPEN
