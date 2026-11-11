@@ -334,19 +334,34 @@ class ModelRouter:
             "Estratégia desconhecida. Utilize economy, speed ou balanced."
         )
 
-    def select_for_task(self, profile: TaskProfile) -> BaseAIProvider:
-        """Seleciona um provider conforme o perfil e o orçamento da tarefa."""
+    def select_candidates_for_task(
+        self,
+        profile: TaskProfile,
+    ) -> tuple[BaseAIProvider, ...]:
+        """Retorna os providers elegíveis conforme o perfil da tarefa."""
+
         if not isinstance(profile, TaskProfile):
             raise TypeError("profile precisa ser um TaskProfile.")
 
-        strategy = AdaptivePolicy().select_strategy(profile)
-
-        eligible_providers = []
+        candidates = []
 
         for provider in self._providers:
-            if profile.budget_limit is not None:
-                entry = self._catalog.describe(provider)
+            if self._availability_registry is not None:
+                status = self._availability_registry.get_status(
+                    provider.provider_id
+                )
+                if status is not AvailabilityStatus.AVAILABLE:
+                    continue
 
+            entry = self._catalog.describe(provider)
+
+            if not all(
+                getattr(entry.capabilities, capability) is True
+                for capability in profile.required_capabilities
+            ):
+                continue
+
+            if profile.budget_limit is not None:
                 # Sem preço cadastrado, não é possível garantir o orçamento.
                 if entry.pricing is None:
                     continue
@@ -359,32 +374,49 @@ class ModelRouter:
                 if estimated_cost > profile.budget_limit:
                     continue
 
-            eligible_providers.append(provider)
+            candidates.append(provider)
 
-        if not eligible_providers:
+        if not candidates:
             raise LookupError(
-                "Nenhum provider possui preço compatível com o orçamento."
+                "Nenhum provider atende aos requisitos e restrições da tarefa."
             )
 
+        return tuple(candidates)
+
+    def select_for_task(self, profile: TaskProfile) -> BaseAIProvider:
+        """Seleciona um provider conforme o perfil e as métricas disponíveis."""
+
+        candidates = self.select_candidates_for_task(profile)
+        strategy = AdaptivePolicy().select_strategy(profile)
+
+        candidates_with_metrics = []
+
+        for provider in candidates:
+            entry = self._catalog.describe(provider)
+
+            if strategy in {"economy", "balanced"} and entry.pricing is None:
+                continue
+
+            if strategy in {"speed", "balanced"}:
+                if self._latency_registry is None:
+                    continue
+
+                if self._latency_registry.get_average(provider.provider_id) is None:
+                    continue
+
+            candidates_with_metrics.append(provider)
+
+        # Sem métricas completas, não inventa pontuações:
+        # utiliza o primeiro provider elegível pela ordem cadastrada.
+        if not candidates_with_metrics:
+            return candidates[0]
+
         filtered_router = ModelRouter(
-            providers=eligible_providers,
+            providers=candidates_with_metrics,
             catalog=self._catalog,
             availability_registry=self._availability_registry,
             latency_registry=self._latency_registry,
         )
-
-        # Sem orçamento e sem preços cadastrados, usa seleção
-        # por capacidades e disponibilidade, sem exigir pontuação de custo.
-        if (
-            profile.budget_limit is None
-            and all(
-                self._catalog.describe(provider).pricing is None
-                for provider in eligible_providers
-            )
-        ):
-            return filtered_router.select(
-                required_capabilities=list(profile.required_capabilities)
-            )
 
         return filtered_router.select_adaptive(
             required_capabilities=list(profile.required_capabilities),
