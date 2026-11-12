@@ -78,3 +78,26 @@ def test_relacao_tem_data_utc_por_padrao():
     relation = criar_relacao()
 
     assert relation.created_at.tzinfo == timezone.utc
+
+
+def test_rejeita_relation_id_invalido():
+    with pytest.raises(TypeError):
+        criar_relacao(relation_id="relacao-invalida")
+
+
+def test_rejeita_created_at_none():
+    with pytest.raises(TypeError):
+        criar_relacao(created_at=None)
+
+
+def test_rejeita_created_at_nao_textual():
+    with pytest.raises(TypeError):
+        criar_relacao(created_at="2026-11-12")
+
+
+def test_permite_relacoes_direcionais():
+    relation = criar_relacao(
+        relation_type=MemoryRelationType.SUPPORTS,
+    )
+
+    assert relation.relation_type == MemoryRelationType.SUPPORTS

@@ -128,3 +128,39 @@ def test_normaliza_confianca_inteira():
 
     assert version.confidence == 1.0
     assert isinstance(version.confidence, float)
+
+
+def test_rejeita_version_id_invalido():
+    with pytest.raises(TypeError):
+        criar_versao(version_id="versao-invalida")
+
+
+def test_rejeita_previous_version_id_invalido():
+    with pytest.raises(TypeError):
+        criar_versao(previous_version_id="versao-anterior")
+
+
+def test_rejeita_created_at_invalido():
+    with pytest.raises(TypeError):
+        criar_versao(created_at="2026-11-12")
+
+
+def test_rejeita_created_at_none():
+    with pytest.raises(TypeError):
+        criar_versao(created_at=None)
+
+
+def test_aceita_versao_com_anterior():
+    previous_id = uuid4()
+
+    version = criar_versao(
+        version_number=2,
+        previous_version_id=previous_id,
+    )
+
+    assert version.previous_version_id == previous_id
+
+
+def test_rejeita_content_nao_textual():
+    with pytest.raises(ValueError):
+        criar_versao(content=123)

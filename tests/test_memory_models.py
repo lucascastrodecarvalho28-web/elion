@@ -92,3 +92,39 @@ def test_memoria_e_imutavel():
 
     with pytest.raises(FrozenInstanceError):
         memory.status = MemoryStatus.ACTIVE
+
+
+def test_rejeita_created_at_none():
+    with pytest.raises(TypeError):
+        criar_memoria(created_at=None)
+
+
+def test_rejeita_updated_at_none():
+    with pytest.raises(TypeError):
+        criar_memoria(updated_at=None)
+
+
+def test_rejeita_created_at_nao_datetime():
+    with pytest.raises(TypeError):
+        criar_memoria(created_at="2026-11-12")
+
+
+def test_rejeita_updated_at_nao_datetime():
+    with pytest.raises(TypeError):
+        criar_memoria(updated_at="2026-11-12")
+
+
+def test_permite_apenas_valid_from():
+    now = datetime.now(timezone.utc)
+    memory = criar_memoria(valid_from=now)
+
+    assert memory.valid_from == now
+    assert memory.valid_until is None
+
+
+def test_permite_apenas_valid_until():
+    now = datetime.now(timezone.utc)
+    memory = criar_memoria(valid_until=now + timedelta(days=7))
+
+    assert memory.valid_from is None
+    assert memory.valid_until == now + timedelta(days=7)

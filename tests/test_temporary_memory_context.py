@@ -126,3 +126,38 @@ def test_contexto_e_imutavel(context_data):
 
     with pytest.raises(FrozenInstanceError):
         context.content = "Outro conteúdo"
+
+
+def test_rejeita_context_id_invalido(context_data):
+    context_data["context_id"] = "contexto-invalido"
+
+    with pytest.raises(TypeError):
+        TemporaryMemoryContext(**context_data)
+
+
+def test_rejeita_created_at_none(context_data):
+    context_data["created_at"] = None
+
+    with pytest.raises(TypeError):
+        TemporaryMemoryContext(**context_data)
+
+
+def test_rejeita_expires_at_none(context_data):
+    context_data["expires_at"] = None
+
+    with pytest.raises(TypeError):
+        TemporaryMemoryContext(**context_data)
+
+
+def test_rejeita_created_at_nao_textual(context_data):
+    context_data["created_at"] = "2026-11-12"
+
+    with pytest.raises(TypeError):
+        TemporaryMemoryContext(**context_data)
+
+
+def test_rejeita_expires_at_nao_textual(context_data):
+    context_data["expires_at"] = "2026-11-19"
+
+    with pytest.raises(TypeError):
+        TemporaryMemoryContext(**context_data)

@@ -89,3 +89,26 @@ def test_fonte_tem_data_utc_por_padrao():
     source = criar_fonte()
 
     assert source.created_at.tzinfo == timezone.utc
+
+
+def test_rejeita_created_at_none():
+    with pytest.raises(TypeError):
+        criar_fonte(created_at=None)
+
+
+def test_rejeita_created_at_nao_textual():
+    with pytest.raises(TypeError):
+        criar_fonte(created_at="2026-11-12")
+
+
+def test_aceita_referencia_com_conteudo():
+    source = criar_fonte(
+        source_reference="conversation:abc-123"
+    )
+
+    assert source.source_reference == "conversation:abc-123"
+
+
+def test_rejeita_source_reference_vazia_apos_espacos():
+    with pytest.raises(ValueError):
+        criar_fonte(source_reference="   ")
