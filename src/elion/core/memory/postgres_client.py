@@ -1,0 +1,35 @@
+import os
+from urllib.parse import urlparse
+
+import psycopg
+from psycopg import Connection
+
+
+def create_postgres_connection() -> Connection:
+    """Cria uma conexão PostgreSQL usando DATABASE_URL."""
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+
+    if not database_url:
+        raise ValueError(
+            "A variável DATABASE_URL não foi configurada."
+        )
+
+    parsed_url = urlparse(database_url)
+
+    if (
+        parsed_url.scheme not in ("postgres", "postgresql")
+        or not parsed_url.hostname
+        or not parsed_url.username
+        or not parsed_url.password
+        or not parsed_url.path.strip("/")
+    ):
+        raise ValueError(
+            "DATABASE_URL possui formato inválido."
+        )
+
+    return psycopg.connect(
+        database_url,
+        connect_timeout=10,
+        sslmode="require",
+    )
