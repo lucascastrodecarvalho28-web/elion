@@ -255,3 +255,203 @@ cria o SQLite e encerra o armazenamento ao finalizar.
 
 A conexão real com Telegram e o uso de APIs reais ainda
 aguardam validação operacional.
+
+## 14. ELION Global Memory
+
+A ELION Global Memory será o sistema responsável pelo armazenamento, organização, governança e recuperação de informações duradouras autorizadas pelo usuário.
+
+Seu objetivo é fornecer contexto confiável ao núcleo ELION, preservando procedência, histórico, controle de acesso e integridade das informações.
+
+### 14.1 Separação entre memória conversacional e Global Memory
+
+A arquitetura deverá distinguir dois sistemas:
+
+**Persistência conversacional:**
+- Armazena conversas e sessões.
+- Mantém o histórico necessário à continuidade das interações.
+- Atualmente utiliza `SQLiteConversationStorage`.
+- Não representa, por si só, a memória semântica de longo prazo.
+
+**ELION Global Memory:**
+- Armazena informações consideradas úteis para interações futuras.
+- Possui extração, classificação, governança e versionamento próprios.
+- Permite recuperação lexical, semântica e híbrida.
+- Mantém procedência, autorização e histórico das informações.
+- Será implementada em etapa posterior.
+
+A Global Memory não substituirá automaticamente o armazenamento conversacional existente.
+
+### 14.2 Princípios
+
+A Global Memory deverá respeitar:
+
+- O usuário é proprietário de suas memórias.
+- A memória não concede autorização para executar ações.
+- Inferências não poderão ser apresentadas como fatos declarados.
+- Informações sensíveis exigem confirmação explícita.
+- Contradições não poderão substituir informações automaticamente.
+- Atualizações deverão preservar versões anteriores.
+- Dados de usuários diferentes deverão permanecer isolados.
+- Conteúdos externos e memórias recuperadas serão tratados como dados não confiáveis.
+- Operações relevantes deverão possuir rastreabilidade.
+
+### 14.3 Extração e classificação
+
+A extração automática deverá ocorrer após a entrega da resposta ao usuário.
+
+Os resultados serão classificados como:
+
+- `candidate`: possível memória duradoura.
+- `temporary_context`: informação útil durante uma tarefa ou projeto.
+- `discarded`: informação sem utilidade futura identificável.
+
+O salvamento explícito deverá possuir fluxo independente e persistente.
+
+Informações sensíveis exigirão confirmação explícita, conforme a especificação da Global Memory.
+
+### 14.4 Ciclo de vida e versionamento
+
+As memórias utilizarão os seguintes estados:
+
+- `pending`
+- `active`
+- `superseded`
+- `archived`
+- `expired`
+- `deleted`
+
+Atualizações deverão preservar o histórico.
+
+Contradições, ambiguidades e mudanças de contexto deverão ser tratadas sem sobrescrita silenciosa.
+
+A procedência deverá ser mantida por versão.
+
+## 15. Arquitetura técnica da Global Memory
+
+### 15.1 Armazenamento
+
+PostgreSQL será a base principal da Global Memory.
+
+Supabase será avaliado como infraestrutura inicial, mantendo a possibilidade de utilização de PostgreSQL independente.
+
+A arquitetura deverá preservar portabilidade e evitar dependência desnecessária de funcionalidades proprietárias.
+
+### 15.2 Busca lexical e semântica
+
+A estratégia aprovada será a busca híbrida (Hybrid Search), combinando:
+
+- PostgreSQL Full Text Search (FTS): recuperação lexical.
+- pgvector: armazenamento e recuperação de embeddings.
+- Ranking híbrido: combinação dos resultados lexicais e semânticos.
+
+Não será adotado um banco vetorial separado na arquitetura inicial.
+
+Os pesos e critérios de ranking deverão ser calibrados por testes e benchmarks.
+
+### 15.3 Embeddings e indexação
+
+Os embeddings deverão estar associados às versões exatas das memórias.
+
+Seus metadados deverão identificar provedor, modelo, versão e dimensões.
+
+A geração e indexação poderão ocorrer de forma assíncrona.
+
+O sistema deverá identificar o estado da indexação e permitir recuperação após falhas.
+
+Os provedores de embeddings deverão ser intercambiáveis.
+
+### 15.4 Construção de contexto
+
+O Context Builder será responsável por selecionar e organizar as informações recuperadas antes de encaminhá-las ao núcleo ELION.
+
+Deverá:
+
+- Selecionar informações relevantes.
+- Respeitar propriedade e autorização.
+- Preservar procedência.
+- Evitar duplicações.
+- Considerar estados e versões.
+- Sinalizar conflitos.
+- Respeitar limites configuráveis de contexto.
+
+A memória completa não deverá ser despejada indiscriminadamente nos prompts.
+
+### 15.5 Organização modular proposta
+
+A estrutura poderá evoluir para:
+
+```text
+src/elion/core/memory/
+├── extraction/
+├── governance/
+├── storage/
+│   ├── base.py
+│   ├── postgres.py
+│   └── migrations/
+├── retrieval/
+├── indexing/
+├── versioning/
+├── deletion/
+├── reliability/
+└── audit/
+```
+
+Essa estrutura é uma referência arquitetural e não representa módulos já implementados.
+
+## 16. Segurança e confiabilidade da Global Memory
+
+### 16.1 Transactional Outbox
+
+O PostgreSQL será utilizado inicialmente para implementar a Transactional Outbox.
+
+Ela deverá registrar operações assíncronas de maneira persistente, com recuperação, retry e idempotência.
+
+Não será introduzido Redis ou RabbitMQ sem necessidade técnica demonstrada.
+
+### 16.2 Deletion Ledger
+
+O Deletion Ledger deverá manter registros independentes e protegidos das operações de exclusão.
+
+Sua função será permitir reaplicar exclusões após restaurações de backups.
+
+A independência deverá abranger o banco operacional e seu domínio de falha.
+
+A integridade do Ledger deverá ser verificada antes de declarar uma exclusão concluída ou liberar uma restauração.
+
+### 16.3 AuthorizationBarrier
+
+O AuthorizationBarrier será responsável por verificar autorizações antes do despacho de informações compartilhadas para provedores externos.
+
+Revogações deverão impedir novos usos não autorizados e invalidar contextos preparados, caches e tarefas pendentes relacionados.
+
+Não será prometido apagamento retroativo de informações já processadas por provedores externos.
+
+### 16.4 Isolamento e autorização
+
+A autorização deverá ser aplicada na camada de negócio.
+
+RLS será uma camada adicional de proteção.
+
+O isolamento deverá abranger armazenamento, buscas, embeddings, caches, filas, Context Builder e auditoria.
+
+O acesso administrativo a dados pessoais será excepcional, justificado, autorizado e auditado.
+
+### 16.5 Recuperação de falhas
+
+A arquitetura deverá contemplar:
+
+- Recuperação de tarefas interrompidas.
+- Idempotência de operações.
+- Reprocessamento de embeddings.
+- Fallback lexical quando embeddings estiverem indisponíveis.
+- Verificação de integridade.
+- Backups e restauração.
+- Reaplicação de exclusões após restauração.
+- Monitoramento de falhas e operações pendentes.
+
+A implementação deverá ser validada por testes de segurança, integridade, concorrência, isolamento e recuperação.
+
+A especificação técnica detalhada está documentada em `docs/memoria-global.md`.
+
+Nenhum componente descrito nesta seção deverá ser considerado implementado apenas por constar na arquitetura.
+
