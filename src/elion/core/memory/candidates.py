@@ -79,6 +79,22 @@ class MemoryCandidate:
                 "Credenciais não podem ser armazenadas como candidatos de memória."
             )
 
+        if (
+            self.nature == InformationNature.INFERRED
+            and self.promotion_decision == PromotionDecision.AUTOMATIC_APPROVED
+        ):
+            raise ValueError(
+                "Informações inferidas não podem receber aprovação automática."
+            )
+
+        if (
+            self.sensitivity == SensitivityLevel.SENSITIVE
+            and self.promotion_decision == PromotionDecision.AUTOMATIC_APPROVED
+        ):
+            raise ValueError(
+                "Informações sensíveis exigem confirmação explícita."
+            )
+
         if isinstance(self.related_memory_ids, (list, tuple)):
             related_ids = tuple(self.related_memory_ids)
             object.__setattr__(self, "related_memory_ids", related_ids)
@@ -97,6 +113,9 @@ class MemoryCandidate:
             raise ValueError(
                 "related_memory_ids não pode conter identificadores repetidos."
             )
+
+        if not isinstance(self.extracted_at, datetime):
+            raise TypeError("extracted_at precisa ser um datetime.")
 
         for field_name, value in (
             ("extracted_at", self.extracted_at),

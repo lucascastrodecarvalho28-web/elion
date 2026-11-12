@@ -190,3 +190,96 @@ def test_authorization_is_immutable(base_data):
     authorization = MemoryAuthorization(**base_data)
     with pytest.raises(FrozenInstanceError):
         authorization.status = AuthorizationStatus.GRANTED
+
+
+def test_rejects_none_created_at(base_data):
+    base_data["created_at"] = None
+    with pytest.raises(TypeError):
+        MemoryAuthorization(**base_data)
+
+
+def test_rejects_invalid_created_at_type(base_data):
+    base_data["created_at"] = "2026-11-12"
+    with pytest.raises(TypeError):
+        MemoryAuthorization(**base_data)
+
+
+def test_expired_pending_authorization_is_valid(base_data):
+    now = _utc_now()
+    base_data.update(
+        created_at=now - timedelta(minutes=2),
+        status=AuthorizationStatus.EXPIRED,
+        expires_at=now - timedelta(minutes=1),
+    )
+    authorization = MemoryAuthorization(**base_data)
+    assert authorization.status == AuthorizationStatus.EXPIRED
+    assert authorization.granted_at is None
+
+
+def test_expired_granted_authorization_is_valid(base_data):
+    now = _utc_now()
+    base_data.update(
+        created_at=now - timedelta(minutes=10),
+        status=AuthorizationStatus.EXPIRED,
+        granted_at=now - timedelta(minutes=5),
+        expires_at=now - timedelta(minutes=1),
+        confirmation_reference="consent-event-002",
+    )
+    authorization = MemoryAuthorization(**base_data)
+    assert authorization.status == AuthorizationStatus.EXPIRED
+    assert authorization.granted_at is not None
+
+
+def test_granted_authorization_can_be_past_expiration(base_data):
+    now = _utc_now()
+    base_data.update(
+        created_at=now - timedelta(minutes=15),
+        status=AuthorizationStatus.GRANTED,
+        granted_at=now - timedelta(minutes=10),
+        expires_at=now - timedelta(minutes=1),
+        confirmation_reference="consent-event-003",
+    )
+    authorization = MemoryAuthorization(**base_data)
+    assert authorization.status == AuthorizationStatus.GRANTED
+    assert authorization.expires_at < now
+
+
+def test_expired_rejects_denied_timestamp(base_data):
+    now = _utc_now()
+    base_data.update(
+        created_at=now - timedelta(minutes=5),
+        status=AuthorizationStatus.EXPIRED,
+        expires_at=now - timedelta(minutes=1),
+        denied_at=now - timedelta(minutes=2),
+    )
+
+    with pytest.raises(ValueError):
+        MemoryAuthorization(**base_data)
+
+
+def test_expired_rejects_revocation_timestamp(base_data):
+    now = _utc_now()
+    base_data.update(
+        created_at=now - timedelta(minutes=10),
+        status=AuthorizationStatus.EXPIRED,
+        expires_at=now - timedelta(minutes=1),
+        granted_at=now - timedelta(minutes=8),
+        revoked_at=now - timedelta(minutes=2),
+        confirmation_reference="consent-event-004",
+    )
+
+    with pytest.raises(ValueError):
+        MemoryAuthorization(**base_data)
+
+
+def test_expired_rejects_grant_without_confirmation(base_data):
+    now = _utc_now()
+    base_data.update(
+        created_at=now - timedelta(minutes=10),
+        status=AuthorizationStatus.EXPIRED,
+        expires_at=now - timedelta(minutes=1),
+        granted_at=now - timedelta(minutes=5),
+    )
+
+    with pytest.raises(ValueError):
+        MemoryAuthorization(**base_data)

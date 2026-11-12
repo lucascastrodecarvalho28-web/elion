@@ -56,6 +56,9 @@ class MemoryAuthorization:
                     "confirmation_reference não pode ser vazia."
                 )
 
+        if not isinstance(self.created_at, datetime):
+            raise TypeError("created_at precisa ser um datetime.")
+
         datetime_fields = {
             "created_at": self.created_at,
             "granted_at": self.granted_at,
@@ -169,4 +172,17 @@ class MemoryAuthorization:
             if self.expires_at is None:
                 raise ValueError(
                     "Uma autorização expirada precisa de expires_at."
+                )
+
+            if self.denied_at is not None or self.revoked_at is not None:
+                raise ValueError(
+                    "Uma autorização expirada não pode possuir negação ou revogação."
+                )
+
+            if (
+                self.granted_at is not None
+                and not self.confirmation_reference
+            ):
+                raise ValueError(
+                    "Uma autorização expirada após concessão precisa preservar a evidência de consentimento."
                 )

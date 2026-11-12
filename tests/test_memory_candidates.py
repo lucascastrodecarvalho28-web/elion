@@ -156,3 +156,43 @@ def test_candidato_e_imutavel(candidate_data):
 
     with pytest.raises(AttributeError):
         candidate.content = "Outro conteúdo"
+
+
+def test_rejeita_promocao_automatica_de_informacao_inferida(candidate_data):
+    candidate_data["nature"] = InformationNature.INFERRED
+    candidate_data["promotion_decision"] = PromotionDecision.AUTOMATIC_APPROVED
+
+    with pytest.raises(ValueError):
+        MemoryCandidate(**candidate_data)
+
+
+def test_rejeita_promocao_automatica_de_informacao_sensivel(candidate_data):
+    candidate_data["sensitivity"] = SensitivityLevel.SENSITIVE
+    candidate_data["promotion_decision"] = PromotionDecision.AUTOMATIC_APPROVED
+
+    with pytest.raises(ValueError):
+        MemoryCandidate(**candidate_data)
+
+
+def test_aceita_informacao_inferida_com_confirmacao_necessaria(candidate_data):
+    candidate_data["nature"] = InformationNature.INFERRED
+    candidate_data["promotion_decision"] = PromotionDecision.CONFIRMATION_REQUIRED
+
+    candidate = MemoryCandidate(**candidate_data)
+
+    assert candidate.nature == InformationNature.INFERRED
+    assert candidate.promotion_decision == PromotionDecision.CONFIRMATION_REQUIRED
+
+
+def test_rejeita_extracted_at_none(candidate_data):
+    candidate_data["extracted_at"] = None
+
+    with pytest.raises(TypeError):
+        MemoryCandidate(**candidate_data)
+
+
+def test_rejeita_extracted_at_com_tipo_invalido(candidate_data):
+    candidate_data["extracted_at"] = "2026-11-12"
+
+    with pytest.raises(TypeError):
+        MemoryCandidate(**candidate_data)
