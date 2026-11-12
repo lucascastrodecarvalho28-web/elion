@@ -69,3 +69,9 @@ class AuthorizationStatus(str, Enum):
     DENIED = "denied"
     REVOKED = "revoked"
     EXPIRED = "expired"
+
+
+class CandidateDisposition(str, Enum):
+    CANDIDATE = "candidate"
+    TEMPORARY_CONTEXT = "temporary_context"
+    DISCARDED = "discarded"

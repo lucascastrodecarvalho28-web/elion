@@ -1,4 +1,5 @@
 from elion.core.memory.enums import (
+    CandidateDisposition,
     AuthorizationOperation,
     AuthorizationStatus,
     InformationNature,
@@ -59,3 +60,11 @@ def test_estados_de_autorizacao():
 def test_enumeracoes_sao_compativeis_com_string():
     assert MemoryCategory.PROJECT == "project"
     assert SensitivityLevel.SENSITIVE == "sensitive"
+
+
+
+def test_resultados_da_extracao():
+    assert len(CandidateDisposition) == 3
+    assert CandidateDisposition.CANDIDATE.value == "candidate"
+    assert CandidateDisposition.TEMPORARY_CONTEXT.value == "temporary_context"
+    assert CandidateDisposition.DISCARDED.value == "discarded"
