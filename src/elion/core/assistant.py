@@ -10,6 +10,7 @@ from elion.core.usage.pricing_registry import PricingRegistry
 from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.config import create_conversation_storage
 from elion.core.conversation.models import ConversationMessage
+from elion.core.context.assembly import ContextAssembly
 from elion.core.recovery.executor import RecoveryExecutor
 
 from elion.core.errors import (
@@ -35,6 +36,7 @@ class ElionAssistant:
         task_interpreter: TaskInterpreter | None = None,
         session_manager: SessionManager | None = None,
         recovery_executor: RecoveryExecutor | None = None,
+        context_assembly: ContextAssembly | None = None,
     ):
         self.provider = provider
         self.pricing_registry = pricing_registry
@@ -46,6 +48,11 @@ class ElionAssistant:
             else SessionManager(storage=create_conversation_storage())
         )
         self.recovery_executor = recovery_executor or RecoveryExecutor()
+        self.context_assembly = (
+            context_assembly
+            if context_assembly is not None
+            else ContextAssembly()
+        )
     def process_message(
         self,
         message: str,
@@ -131,11 +138,10 @@ class ElionAssistant:
                 session.session_id,
             )
 
-            conversation = [
-                {"role": item.role, "content": item.content}
-                for item in history
-            ]
-            conversation.append({"role": "user", "content": message})
+            conversation = self.context_assembly.assemble(
+                history,
+                message,
+            )
 
             if self.model_router is not None:
                 result = self.recovery_executor.execute(

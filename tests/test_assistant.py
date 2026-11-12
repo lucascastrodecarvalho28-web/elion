@@ -427,3 +427,44 @@ def test_deepseek_provider_identifica_provider_e_modelo():
     assert provider.model_name == "deepseek-v4-pro"
     assert provider.provider_id == "deepseek:deepseek-v4-pro"
     assert provider.model == provider.model_name
+
+
+def test_assistant_utiliza_context_assembly_injetado():
+    from elion.core.context.assembly import ContextAssembly
+
+    provider = MockAIProvider()
+    assembly = ContextAssembly(max_messages=1)
+    assistant = ElionAssistant(
+        provider=provider,
+        context_assembly=assembly,
+    )
+
+    assert assistant.context_assembly is assembly
+
+
+def test_assistant_envia_contexto_montado_ao_provider():
+    from elion.core.context.assembly import ContextAssembly
+
+    provider = MockAIProvider()
+    received_messages = []
+
+    def responder_conversa(messages):
+        received_messages[:] = messages
+        return "Resposta de teste"
+
+    provider.generate_conversation = responder_conversa
+
+    assistant = ElionAssistant(
+        provider=provider,
+        context_assembly=ContextAssembly(max_messages=3),
+    )
+
+    assistant.process_message("Pergunta 1")
+    assistant.process_message("Pergunta 2")
+    assistant.process_message("Pergunta atual")
+
+    assert received_messages == [
+        {"role": "user", "content": "Pergunta 2"},
+        {"role": "assistant", "content": "Resposta de teste"},
+        {"role": "user", "content": "Pergunta atual"},
+    ]
