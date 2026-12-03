@@ -19,6 +19,14 @@ class MemoryRepository:
             connection_factory or create_postgres_connection
         )
 
+    @staticmethod
+    def _set_user_context(connection: Connection, owner_id) -> None:
+        """Define o proprietário da operação na transação atual."""
+        connection.execute(
+            "SELECT set_config('app.current_user_id', %s, true)",
+            (str(owner_id),),
+        )
+
     def save_memory(
         self,
         memory: Memory,
@@ -71,6 +79,7 @@ class MemoryRepository:
                 )
 
         with self.connection_factory() as connection:
+            self._set_user_context(connection, memory.owner_id)
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -181,6 +190,7 @@ class MemoryRepository:
         )
 
         with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -307,6 +317,7 @@ class MemoryRepository:
             )
 
         with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -388,7 +399,6 @@ class MemoryRepository:
                         SELECT owner_id, source_type, source_reference, description
                         FROM elion.memory_sources
                         WHERE source_id = %s
-                        FOR UPDATE
                         """,
                         (source.source_id,),
                     )
@@ -429,6 +439,7 @@ class MemoryRepository:
     def get_memory_versions(self, memory_id, owner_id):
         """Recupera o histórico completo de versões de uma memória."""
         with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
