@@ -371,6 +371,7 @@ class MemoryRepository:
                             source_id, owner_id, source_type,
                             source_reference, description, created_at
                         ) VALUES (%s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (source_id) DO NOTHING
                         """,
                         (
                             source.source_id,
@@ -381,6 +382,29 @@ class MemoryRepository:
                             source.created_at,
                         ),
                     )
+
+                    cursor.execute(
+                        """
+                        SELECT owner_id, source_type, source_reference, description
+                        FROM elion.memory_sources
+                        WHERE source_id = %s
+                        FOR UPDATE
+                        """,
+                        (source.source_id,),
+                    )
+                    existing_source = cursor.fetchone()
+
+                    expected_source = (
+                        owner_id,
+                        source.source_type.value,
+                        source.source_reference,
+                        source.description,
+                    )
+
+                    if existing_source != expected_source:
+                        raise ValueError(
+                            "A fonte existente não corresponde ao proprietário ou aos dados informados."
+                        )
 
                     cursor.execute(
                         """

@@ -112,3 +112,59 @@ def test_save_memory_rejects_source_from_another_owner():
         repository.save_memory(memory, version, [foreign_source])
 
     factory.assert_not_called()
+
+
+def test_add_version_rejects_incorrect_previous_version():
+    memory, _, source = make_memory_data()
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=uuid4(),
+    )
+    connection = make_connection()
+    connection.cursor.return_value.fetchone.return_value = (
+        memory.current_version_id,
+    )
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="versão atual da memória"):
+        repository.add_version(
+            memory.memory_id,
+            memory.owner_id,
+            version,
+        )
+
+    assert connection.cursor.return_value.execute.call_count == 1
+
+
+def test_add_version_rejects_incorrect_version_number():
+    memory, _, _ = make_memory_data()
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=3,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=memory.current_version_id,
+    )
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [
+        (memory.current_version_id,),
+        (1,),
+    ]
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="número da nova versão está incorreto"):
+        repository.add_version(
+            memory.memory_id,
+            memory.owner_id,
+            version,
+        )
+
+    assert cursor.execute.call_count == 2
