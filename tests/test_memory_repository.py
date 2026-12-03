@@ -168,3 +168,95 @@ def test_add_version_rejects_incorrect_version_number():
         )
 
     assert cursor.execute.call_count == 2
+
+
+def test_add_version_rejects_source_from_another_owner():
+    memory, _, _ = make_memory_data()
+
+    foreign_source = MemorySource(
+        owner_id=uuid4(),
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="test:foreign-source",
+        source_id=uuid4(),
+    )
+
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=memory.current_version_id,
+        source_ids=(foreign_source.source_id,),
+    )
+
+    factory = Mock()
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="mesmo proprietário"):
+        repository.add_version(
+            memory.memory_id,
+            memory.owner_id,
+            version,
+            [foreign_source],
+        )
+
+    factory.assert_not_called()
+
+
+def test_add_version_rejects_nonexistent_memory():
+    memory, _, _ = make_memory_data()
+
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=memory.current_version_id,
+    )
+
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.return_value = None
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="Memória não encontrada"):
+        repository.add_version(
+            memory.memory_id,
+            memory.owner_id,
+            version,
+        )
+
+    assert cursor.execute.call_count == 1
+
+
+def test_add_version_rejects_missing_current_version():
+    memory, _, _ = make_memory_data()
+
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=memory.current_version_id,
+    )
+
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [
+        (memory.current_version_id,),
+        None,
+    ]
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="Versão atual não encontrada"):
+        repository.add_version(
+            memory.memory_id,
+            memory.owner_id,
+            version,
+        )
+
+    assert cursor.execute.call_count == 2

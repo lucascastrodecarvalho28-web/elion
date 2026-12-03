@@ -372,3 +372,105 @@ def test_add_version_rejects_existing_source_with_different_data():
                 "DELETE FROM elion.elion_users WHERE user_id = %s",
                 (owner_id,),
             )
+
+
+def test_add_version_rejects_memory_from_another_owner():
+    database_url = os.getenv("ELION_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+
+    owner_id = uuid4()
+    other_owner_id = uuid4()
+    memory_id = uuid4()
+    version_1_id = uuid4()
+    version_2_id = uuid4()
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_1_id,
+        memory_id=memory_id,
+    )
+
+    version_1 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_1_id,
+        version_number=1,
+        content="Conteúdo privado do usuário A.",
+        confidence=0.95,
+    )
+
+    version_2 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_2_id,
+        version_number=2,
+        content="Tentativa de alteração indevida.",
+        confidence=0.98,
+        previous_version_id=version_1_id,
+    )
+
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+            (owner_id,),
+        )
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+            (other_owner_id,),
+        )
+
+    try:
+        repository = MemoryRepository(
+            connection_factory=lambda: psycopg.connect(database_url)
+        )
+
+        repository.save_memory(memory, version_1)
+
+        with pytest.raises(ValueError, match="Memória não encontrada"):
+            repository.add_version(
+                memory_id,
+                other_owner_id,
+                version_2,
+            )
+
+        loaded = repository.get_memory(memory_id, owner_id)
+
+        assert loaded is not None
+        loaded_memory, loaded_version, _ = loaded
+
+        assert loaded_memory.current_version_id == version_1_id
+        assert loaded_version.version_id == version_1_id
+        assert loaded_version.content == "Conteúdo privado do usuário A."
+
+        with psycopg.connect(database_url) as connection:
+            version_count = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM elion.memory_versions
+                WHERE memory_id = %s
+                """,
+                (memory_id,),
+            ).fetchone()[0]
+
+        assert version_count == 1
+
+    finally:
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                "DELETE FROM elion.memory_versions WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memories WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id = %s",
+                (other_owner_id,),
+            )
