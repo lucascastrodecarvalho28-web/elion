@@ -1,0 +1,114 @@
+from unittest.mock import MagicMock, Mock
+from uuid import uuid4
+
+import pytest
+
+from elion.core.memory.enums import (
+    InformationNature,
+    MemoryCategory,
+    SensitivityLevel,
+    SourceType,
+)
+from elion.core.memory.models import Memory
+from elion.core.memory.repository import MemoryRepository
+from elion.core.memory.sources import MemorySource
+from elion.core.memory.versions import MemoryVersion
+
+
+def make_memory_data():
+    owner_id = uuid4()
+    memory_id = uuid4()
+    version_id = uuid4()
+    source_id = uuid4()
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_id,
+        memory_id=memory_id,
+    )
+
+    version = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_id,
+        version_number=1,
+        content="Prefere respostas objetivas.",
+        confidence=0.95,
+        source_ids=(source_id,),
+    )
+
+    source = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="test:memory",
+        source_id=source_id,
+    )
+
+    return memory, version, source
+
+
+def make_connection():
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.cursor.return_value.__enter__.return_value = (
+        connection.cursor.return_value
+    )
+    return connection
+
+
+def test_save_memory_persists_memory_version_and_source():
+    memory, version, source = make_memory_data()
+    connection = make_connection()
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+    repository.save_memory(memory, version, [source])
+
+    factory.assert_called_once()
+    assert connection.cursor.return_value.execute.call_count == 4
+
+
+def test_save_memory_rejects_incompatible_version():
+    memory, version, source = make_memory_data()
+    version = MemoryVersion(
+        memory_id=uuid4(),
+        version_number=1,
+        content="Conteúdo incompatível.",
+        confidence=0.9,
+    )
+    factory = Mock()
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="pertencer à memória"):
+        repository.save_memory(memory, version, [source])
+
+    factory.assert_not_called()
+
+
+def test_save_memory_rejects_source_from_another_owner():
+    memory, version, source = make_memory_data()
+    foreign_source = MemorySource(
+        owner_id=uuid4(),
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="test:foreign",
+        source_id=uuid4(),
+    )
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_id=memory.current_version_id,
+        version_number=1,
+        content="Prefere respostas objetivas.",
+        confidence=0.95,
+        source_ids=(foreign_source.source_id,),
+    )
+    factory = Mock()
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="mesmo proprietário"):
+        repository.save_memory(memory, version, [foreign_source])
+
+    factory.assert_not_called()

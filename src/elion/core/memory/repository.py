@@ -1,0 +1,403 @@
+from collections.abc import Callable, Sequence
+
+from psycopg import Connection
+
+from elion.core.memory.models import Memory
+from elion.core.memory.postgres_client import create_postgres_connection
+from elion.core.memory.sources import MemorySource
+from elion.core.memory.versions import MemoryVersion
+
+
+class MemoryRepository:
+    """Persiste memórias, versões e fontes no PostgreSQL."""
+
+    def __init__(
+        self,
+        connection_factory: Callable[[], Connection] | None = None,
+    ):
+        self.connection_factory = (
+            connection_factory or create_postgres_connection
+        )
+
+    def save_memory(
+        self,
+        memory: Memory,
+        version: MemoryVersion,
+        sources: Sequence[MemorySource] = (),
+    ) -> None:
+        """Salva uma memória completa em uma única transação."""
+
+        if not isinstance(memory, Memory):
+            raise TypeError("memory precisa ser Memory.")
+
+        if not isinstance(version, MemoryVersion):
+            raise TypeError("version precisa ser MemoryVersion.")
+
+        if memory.memory_id != version.memory_id:
+            raise ValueError(
+                "A versão precisa pertencer à memória informada."
+            )
+
+        if memory.current_version_id != version.version_id:
+            raise ValueError(
+                "A versão informada precisa ser a versão atual da memória."
+            )
+
+        if memory.owner_id is None:
+            raise ValueError("A memória precisa possuir um proprietário.")
+
+        if not isinstance(sources, (list, tuple)):
+            raise TypeError("sources precisa ser uma lista ou tupla.")
+
+        sources = tuple(sources)
+
+        if any(not isinstance(source, MemorySource) for source in sources):
+            raise TypeError("Todas as fontes precisam ser MemorySource.")
+
+        source_ids = [source.source_id for source in sources]
+
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("Não é permitido repetir fontes.")
+
+        if set(source_ids) != set(version.source_ids):
+            raise ValueError(
+                "As fontes informadas precisam corresponder às fontes da versão."
+            )
+
+        for source in sources:
+            if source.owner_id != memory.owner_id:
+                raise ValueError(
+                    "A fonte precisa pertencer ao mesmo proprietário da memória."
+                )
+
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO elion.memories (
+                        memory_id,
+                        owner_id,
+                        category,
+                        nature,
+                        sensitivity,
+                        status,
+                        current_version_id,
+                        created_at,
+                        updated_at,
+                        valid_from,
+                        valid_until
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        memory.memory_id,
+                        memory.owner_id,
+                        memory.category.value,
+                        memory.nature.value,
+                        memory.sensitivity.value,
+                        memory.status.value,
+                        memory.current_version_id,
+                        memory.created_at,
+                        memory.updated_at,
+                        memory.valid_from,
+                        memory.valid_until,
+                    ),
+                )
+
+                cursor.execute(
+                    """
+                    INSERT INTO elion.memory_versions (
+                        version_id,
+                        memory_id,
+                        owner_id,
+                        version_number,
+                        content,
+                        confidence,
+                        previous_version_id,
+                        created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        version.version_id,
+                        version.memory_id,
+                        memory.owner_id,
+                        version.version_number,
+                        version.content,
+                        version.confidence,
+                        version.previous_version_id,
+                        version.created_at,
+                    ),
+                )
+
+                for source in sources:
+                    cursor.execute(
+                        """
+                        INSERT INTO elion.memory_sources (
+                            source_id,
+                            owner_id,
+                            source_type,
+                            source_reference,
+                            description,
+                            created_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            source.source_id,
+                            source.owner_id,
+                            source.source_type.value,
+                            source.source_reference,
+                            source.description,
+                            source.created_at,
+                        ),
+                    )
+
+                    cursor.execute(
+                        """
+                        INSERT INTO elion.memory_version_sources (
+                            owner_id,
+                            memory_id,
+                            version_id,
+                            source_id
+                        ) VALUES (%s, %s, %s, %s)
+                        """,
+                        (
+                            memory.owner_id,
+                            memory.memory_id,
+                            version.version_id,
+                            source.source_id,
+                        ),
+                    )
+
+    def get_memory(self, memory_id, owner_id):
+        """Recupera uma memória, sua versão atual e suas fontes."""
+        from elion.core.memory.enums import (
+            InformationNature,
+            MemoryCategory,
+            MemoryStatus,
+            SensitivityLevel,
+            SourceType,
+        )
+
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        memory_id, owner_id, category, nature,
+                        sensitivity, status, current_version_id,
+                        created_at, updated_at, valid_from, valid_until
+                    FROM elion.memories
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (memory_id, owner_id),
+                )
+                memory_row = cursor.fetchone()
+
+                if memory_row is None:
+                    return None
+
+                cursor.execute(
+                    """
+                    SELECT
+                        version_id, memory_id, version_number,
+                        content, confidence, previous_version_id,
+                        created_at
+                    FROM elion.memory_versions
+                    WHERE memory_id = %s AND version_id = %s
+                    """,
+                    (memory_id, memory_row[6]),
+                )
+                version_row = cursor.fetchone()
+
+                cursor.execute(
+                    """
+                    SELECT
+                        s.source_id, s.owner_id, s.source_type,
+                        s.source_reference, s.created_at, s.description
+                    FROM elion.memory_version_sources vs
+                    JOIN elion.memory_sources s
+                      ON s.source_id = vs.source_id
+                     AND s.owner_id = vs.owner_id
+                    WHERE vs.memory_id = %s
+                      AND vs.version_id = %s
+                      AND vs.owner_id = %s
+                    ORDER BY s.created_at, s.source_id
+                    """,
+                    (memory_id, memory_row[6], owner_id),
+                )
+                source_rows = cursor.fetchall()
+
+        memory = Memory(
+            memory_id=memory_row[0],
+            owner_id=memory_row[1],
+            category=MemoryCategory(memory_row[2]),
+            nature=InformationNature(memory_row[3]),
+            sensitivity=SensitivityLevel(memory_row[4]),
+            status=MemoryStatus(memory_row[5]),
+            current_version_id=memory_row[6],
+            created_at=memory_row[7],
+            updated_at=memory_row[8],
+            valid_from=memory_row[9],
+            valid_until=memory_row[10],
+        )
+
+        version = MemoryVersion(
+            version_id=version_row[0],
+            memory_id=version_row[1],
+            version_number=version_row[2],
+            content=version_row[3],
+            confidence=version_row[4],
+            previous_version_id=version_row[5],
+            created_at=version_row[6],
+            source_ids=tuple(row[0] for row in source_rows),
+        )
+
+        sources = tuple(
+            MemorySource(
+                source_id=row[0],
+                owner_id=row[1],
+                source_type=SourceType(row[2]),
+                source_reference=row[3],
+                created_at=row[4],
+                description=row[5],
+            )
+            for row in source_rows
+        )
+
+        return memory, version, sources
+
+    def add_version(
+        self,
+        memory_id,
+        owner_id,
+        version: MemoryVersion,
+        sources: Sequence[MemorySource] = (),
+    ) -> None:
+        """Adiciona uma versão preservando o histórico da memória."""
+
+        if not isinstance(version, MemoryVersion):
+            raise TypeError("version precisa ser MemoryVersion.")
+
+        if version.memory_id != memory_id:
+            raise ValueError("A versão precisa pertencer à memória informada.")
+
+        if not isinstance(sources, (list, tuple)):
+            raise TypeError("sources precisa ser uma lista ou tupla.")
+
+        sources = tuple(sources)
+
+        if any(not isinstance(source, MemorySource) for source in sources):
+            raise TypeError("Todas as fontes precisam ser MemorySource.")
+
+        source_ids = [source.source_id for source in sources]
+
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("Não é permitido repetir fontes.")
+
+        if set(source_ids) != set(version.source_ids):
+            raise ValueError(
+                "As fontes informadas precisam corresponder às fontes da versão."
+            )
+
+        if any(source.owner_id != owner_id for source in sources):
+            raise ValueError(
+                "A fonte precisa pertencer ao mesmo proprietário da memória."
+            )
+
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT current_version_id
+                    FROM elion.memories
+                    WHERE memory_id = %s AND owner_id = %s
+                    FOR UPDATE
+                    """,
+                    (memory_id, owner_id),
+                )
+                memory_row = cursor.fetchone()
+
+                if memory_row is None:
+                    raise ValueError("Memória não encontrada para este proprietário.")
+
+                current_version_id = memory_row[0]
+
+                if version.previous_version_id != current_version_id:
+                    raise ValueError(
+                        "A versão anterior precisa ser a versão atual da memória."
+                    )
+
+                cursor.execute(
+                    """
+                    SELECT version_number
+                    FROM elion.memory_versions
+                    WHERE memory_id = %s AND version_id = %s
+                    """,
+                    (memory_id, current_version_id),
+                )
+                current_row = cursor.fetchone()
+
+                if current_row is None:
+                    raise ValueError("Versão atual não encontrada.")
+
+                if version.version_number != current_row[0] + 1:
+                    raise ValueError("O número da nova versão está incorreto.")
+
+                cursor.execute(
+                    """
+                    INSERT INTO elion.memory_versions (
+                        version_id, memory_id, owner_id, version_number,
+                        content, confidence, previous_version_id, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        version.version_id,
+                        version.memory_id,
+                        owner_id,
+                        version.version_number,
+                        version.content,
+                        version.confidence,
+                        version.previous_version_id,
+                        version.created_at,
+                    ),
+                )
+
+                for source in sources:
+                    cursor.execute(
+                        """
+                        INSERT INTO elion.memory_sources (
+                            source_id, owner_id, source_type,
+                            source_reference, description, created_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            source.source_id,
+                            source.owner_id,
+                            source.source_type.value,
+                            source.source_reference,
+                            source.description,
+                            source.created_at,
+                        ),
+                    )
+
+                    cursor.execute(
+                        """
+                        INSERT INTO elion.memory_version_sources (
+                            owner_id, memory_id, version_id, source_id
+                        ) VALUES (%s, %s, %s, %s)
+                        """,
+                        (owner_id, memory_id, version.version_id, source.source_id),
+                    )
+
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memories
+                    SET current_version_id = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (version.version_id, memory_id, owner_id),
+                )
