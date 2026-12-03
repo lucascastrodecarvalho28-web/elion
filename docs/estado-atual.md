@@ -1,12 +1,16 @@
 # Estado Atual do ELION
 
-Versão: 0.2
-Data: 10/11/2026
-Status: Integração Telegram implementada, aguardando conexão real.
+Versão: 0.3
+Data: 03/12/2026
+Status: Núcleo conversacional implementado; memória PostgreSQL em desenvolvimento; integração real do Telegram pendente.
 
 ## 1. Situação geral
-O ELION possui núcleo conversacional, provedores intercambiáveis,
-memória persistente SQLite e interface Telegram implementada.
+O ELION possui núcleo conversacional, provedores intercambiáveis
+e interface Telegram implementada.
+
+A memória conversacional utiliza persistência SQLite. A Global Memory
+está em desenvolvimento, com persistência de memórias, versões e fontes
+em PostgreSQL.
 
 A conexão real com Telegram e a utilização de IA real pela interface
 ainda não foram validadas.
@@ -32,12 +36,26 @@ ainda não foram validadas.
 As APIs reais ainda dependem de configuração e validação externa.
 
 ### 2.3 Memória
+
+**Memória conversacional:**
 - ConversationSession e ConversationMessage.
 - ConversationStorage.
 - InMemoryConversationStorage.
 - SQLiteConversationStorage.
 - Isolamento de sessões por usuário.
 - Persistência e exclusão de conversas.
+
+**Global Memory em desenvolvimento:**
+- Modelos de memória, versões e fontes.
+- Cliente Supabase.
+- Cliente PostgreSQL com psycopg.
+- Persistência de memórias e versões no PostgreSQL.
+- Recuperação do histórico completo de versões.
+- Recuperação de uma versão específica.
+- Associação entre versões e fontes.
+- Isolamento por proprietário nas consultas do repositório.
+- Abstração de provedores de embeddings.
+- Migração inicial de identidade dos usuários aplicada no Supabase.
 
 ### 2.4 Telegram
 - python-telegram-bot 22.8.
@@ -57,16 +75,28 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
-- 334 testes aprovados na última execução.
+- 693 testes aprovados na suíte completa em 03/12/2026.
+- 20 testes aprovados nos arquivos do repositório de memória.
 - Testes de núcleo, memória, provedores, Telegram e inicialização.
+- Verificação de sintaxe Python e formatação do diff concluídas.
 
 ## 3. Arquivos relevantes
 - main.py
 - main_telegram.py
 - src/elion/core/
 - src/elion/interfaces/telegram.py
+- src/elion/core/memory/
+- supabase/migrations/20261112215828_create_elion_identity.sql
+- supabase/migrations/20261203090000_create_global_memory_core.sql
 - tests/test_telegram_interface.py
 - tests/test_telegram_startup.py
+- tests/test_memory_repository.py
+- tests/test_memory_repository_integration.py
+- tests/test_memory_versions.py
+- tests/test_memory_sources.py
+- tests/test_memory_embeddings.py
+- tests/test_postgres_client.py
+- tests/test_supabase_client.py
 
 ## 4. Ambiente e dependências
 - Python 3.14.2.
@@ -87,21 +117,26 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Conexão real com Telegram ainda não validada.
 - IA real pelo Telegram ainda não validada.
 - Processamento serializado devido a metadados mutáveis compartilhados.
-- Supabase e memória semântica ainda não integrados.
+- Supabase/PostgreSQL parcialmente integrados à Global Memory.
+- Conexão utilizando a role dedicada elion_backend ainda não validada.
+- pgvector disponível, mas ainda não instalado; busca semântica e híbrida pendentes.
 - n8n ainda não integrado.
 - Voz e ferramentas externas ainda não implementadas.
 
 ## 7. Qualidade e validação
-Última execução: 334 testes aprovados em 10/11/2026.
+Última execução completa: 693 testes aprovados em 03/12/2026.
+Testes específicos do repositório de memória: 20 aprovados.
+Commit da implementação do histórico de versões: cc7e102.
+Push para o GitHub confirmado.
 Os testes automatizados não substituem validações de serviços externos.
 
 ## 8. Próximas etapas
-1. Revisão final da integração Telegram.
-2. Configuração segura dos Secrets.
-3. Primeira conexão real com Telegram.
-4. Validação de provedor real.
-5. Integração do Pense Bem.
-6. Evolução da memória e automações.
+1. Corrigir e validar a configuração segura da conexão PostgreSQL com elion_backend.
+2. Definir e aplicar privilégios mínimos necessários ao backend.
+3. Validar persistência, versionamento e isolamento da Global Memory usando a role dedicada.
+4. Planejar a instalação do pgvector e implementar a busca semântica.
+5. Validar a conexão real com Telegram e um provedor de IA.
+6. Evoluir a integração do Pense Bem e das automações.
 
 ## 9. Regra de atualização
 Funcionalidades planejadas não deverão ser apresentadas como implementadas.
