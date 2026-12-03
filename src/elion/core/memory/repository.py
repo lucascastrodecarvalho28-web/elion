@@ -425,3 +425,59 @@ class MemoryRepository:
                     """,
                     (version.version_id, memory_id, owner_id),
                 )
+
+    def get_memory_versions(self, memory_id, owner_id):
+        """Recupera o histórico completo de versões de uma memória."""
+        with self.connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        v.version_id, v.memory_id, v.version_number,
+                        v.content, v.confidence, v.previous_version_id,
+                        v.created_at, vs.source_id
+                    FROM elion.memory_versions v
+                    LEFT JOIN elion.memory_version_sources vs
+                      ON vs.memory_id = v.memory_id
+                     AND vs.version_id = v.version_id
+                     AND vs.owner_id = v.owner_id
+                    WHERE v.memory_id = %s
+                      AND v.owner_id = %s
+                    ORDER BY v.version_number, vs.source_id
+                    """,
+                    (memory_id, owner_id),
+                )
+                rows = cursor.fetchall()
+
+        versions = {}
+        for row in rows:
+            version_id = row[0]
+            if version_id not in versions:
+                versions[version_id] = {
+                    "data": row[:7],
+                    "sources": [],
+                }
+            if row[7] is not None:
+                versions[version_id]["sources"].append(row[7])
+
+        return tuple(
+            MemoryVersion(
+                version_id=data["data"][0],
+                memory_id=data["data"][1],
+                version_number=data["data"][2],
+                content=data["data"][3],
+                confidence=data["data"][4],
+                previous_version_id=data["data"][5],
+                created_at=data["data"][6],
+                source_ids=tuple(data["sources"]),
+            )
+            for data in versions.values()
+        )
+
+    def get_memory_version(self, memory_id, owner_id, version_id):
+        """Recupera uma versão específica, respeitando o proprietário."""
+        versions = self.get_memory_versions(memory_id, owner_id)
+        return next(
+            (version for version in versions if version.version_id == version_id),
+            None,
+        )

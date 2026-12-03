@@ -886,3 +886,143 @@ def test_add_version_rolls_back_when_current_version_update_fails():
             connection.execute(
                 "DROP FUNCTION IF EXISTS elion.fail_memory_current_version_update()"
             )
+            connection.execute(
+                "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_sources WHERE owner_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_versions WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memories WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id = %s",
+                (owner_id,),
+            )
+
+
+def test_get_memory_versions_in_real_postgres():
+    database_url = os.getenv("ELION_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+
+    owner_id = uuid4()
+    other_owner_id = uuid4()
+    memory_id = uuid4()
+    version_1_id = uuid4()
+    version_2_id = uuid4()
+    source_1_id = uuid4()
+    source_2_id = uuid4()
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_1_id,
+        memory_id=memory_id,
+    )
+
+    version_1 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_1_id,
+        version_number=1,
+        content="Prefere respostas objetivas.",
+        confidence=0.95,
+        source_ids=(source_1_id,),
+    )
+
+    version_2 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_2_id,
+        version_number=2,
+        content="Prefere respostas objetivas e organizadas.",
+        confidence=0.98,
+        previous_version_id=version_1_id,
+        source_ids=(source_2_id,),
+    )
+
+    source_1 = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-history-original",
+        source_id=source_1_id,
+    )
+
+    source_2 = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-history-updated",
+        source_id=source_2_id,
+    )
+
+    repository = MemoryRepository(
+        connection_factory=lambda: psycopg.connect(database_url)
+    )
+
+    try:
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+                (owner_id,),
+            )
+            connection.execute(
+                "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+                (other_owner_id,),
+            )
+
+        repository.save_memory(memory, version_1, [source_1])
+        repository.add_version(
+            memory_id, owner_id, version_2, [source_2]
+        )
+
+        history = repository.get_memory_versions(memory_id, owner_id)
+
+        assert len(history) == 2
+        assert [item.version_number for item in history] == [1, 2]
+        assert history[0].content == "Prefere respostas objetivas."
+        assert history[1].content == (
+            "Prefere respostas objetivas e organizadas."
+        )
+        assert history[0].source_ids == (source_1_id,)
+        assert history[1].source_ids == (source_2_id,)
+
+        selected = repository.get_memory_version(
+            memory_id, owner_id, version_1_id
+        )
+        assert selected is not None
+        assert selected.content == "Prefere respostas objetivas."
+
+        assert repository.get_memory_versions(
+            memory_id, other_owner_id
+        ) == ()
+
+    finally:
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_sources WHERE source_id IN (%s, %s)",
+                (source_1_id, source_2_id),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_versions WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memories WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id IN (%s, %s)",
+                (owner_id, other_owner_id),
+            )

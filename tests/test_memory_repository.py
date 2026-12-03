@@ -260,3 +260,108 @@ def test_add_version_rejects_missing_current_version():
         )
 
     assert cursor.execute.call_count == 2
+
+
+def test_get_memory_versions_returns_ordered_history_with_sources():
+    memory, version, source = make_memory_data()
+    second_version_id = uuid4()
+    second_source_id = uuid4()
+
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchall.return_value = [
+        (
+            version.version_id, memory.memory_id, 1,
+            version.content, version.confidence, None,
+            version.created_at, source.source_id,
+        ),
+        (
+            second_version_id, memory.memory_id, 2,
+            "Prefere respostas objetivas e organizadas.",
+            0.98, version.version_id, version.created_at,
+            second_source_id,
+        ),
+    ]
+
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+    versions = repository.get_memory_versions(
+        memory.memory_id, memory.owner_id
+    )
+
+    assert len(versions) == 2
+    assert versions[0].version_number == 1
+    assert versions[1].version_number == 2
+    assert versions[0].source_ids == (source.source_id,)
+    assert versions[1].source_ids == (second_source_id,)
+
+
+def test_get_memory_version_returns_requested_version():
+    memory, version, _ = make_memory_data()
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchall.return_value = [
+        (
+            version.version_id, memory.memory_id, 1,
+            version.content, version.confidence, None,
+            version.created_at, None,
+        ),
+    ]
+
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+    result = repository.get_memory_version(
+        memory.memory_id, memory.owner_id, version.version_id
+    )
+
+    assert result is not None
+    assert result.version_id == version.version_id
+    assert result.content == version.content
+
+
+def test_get_memory_version_returns_none_when_version_does_not_exist():
+    memory, _, _ = make_memory_data()
+    connection = make_connection()
+    connection.cursor.return_value.fetchall.return_value = []
+
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    result = repository.get_memory_version(
+        memory.memory_id, memory.owner_id, uuid4()
+    )
+
+    assert result is None
+
+def test_get_memory_versions_returns_version_without_sources():
+    memory, version, _ = make_memory_data()
+
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchall.return_value = [
+        (
+            version.version_id,
+            memory.memory_id,
+            1,
+            version.content,
+            version.confidence,
+            None,
+            version.created_at,
+            None,
+        ),
+    ]
+
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    versions = repository.get_memory_versions(
+        memory.memory_id, memory.owner_id
+    )
+
+    assert len(versions) == 1
+    assert versions[0].version_id == version.version_id
+    assert versions[0].source_ids == ()
