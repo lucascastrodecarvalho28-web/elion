@@ -474,3 +474,119 @@ def test_add_version_rejects_memory_from_another_owner():
                 "DELETE FROM elion.elion_users WHERE user_id = %s",
                 (other_owner_id,),
             )
+
+
+def test_save_memory_rolls_back_when_source_insert_fails():
+    database_url = os.getenv("ELION_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+
+    owner_id = uuid4()
+    existing_owner_id = uuid4()
+    memory_id = uuid4()
+    version_id = uuid4()
+    source_id = uuid4()
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_id,
+        memory_id=memory_id,
+    )
+
+    version = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_id,
+        version_number=1,
+        content="Memória que não deve ser persistida.",
+        confidence=0.95,
+        source_ids=(source_id,),
+    )
+
+    source = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-test-rollback",
+        source_id=source_id,
+    )
+
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+            (owner_id,),
+        )
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+            (existing_owner_id,),
+        )
+        connection.execute(
+            """
+            INSERT INTO elion.memory_sources (
+                source_id, owner_id, source_type, source_reference
+            ) VALUES (%s, %s, %s, %s)
+            """,
+            (
+                source_id,
+                existing_owner_id,
+                SourceType.USER_INSTRUCTION.value,
+                "integration-test-existing-source",
+            ),
+        )
+
+    try:
+        repository = MemoryRepository(
+            connection_factory=lambda: psycopg.connect(database_url)
+        )
+
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            repository.save_memory(memory, version, [source])
+
+        with psycopg.connect(database_url) as connection:
+            memory_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memories WHERE memory_id = %s",
+                (memory_id,),
+            ).fetchone()[0]
+
+            version_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_versions WHERE memory_id = %s",
+                (memory_id,),
+            ).fetchone()[0]
+
+            source_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_sources WHERE source_id = %s",
+                (source_id,),
+            ).fetchone()[0]
+
+            original_source = connection.execute(
+                """
+                SELECT owner_id, source_reference
+                FROM elion.memory_sources
+                WHERE source_id = %s
+                """,
+                (source_id,),
+            ).fetchone()
+
+        assert memory_count == 0
+        assert version_count == 0
+        assert source_count == 1
+        assert original_source == (
+            existing_owner_id,
+            "integration-test-existing-source",
+        )
+
+    finally:
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                "DELETE FROM elion.memory_sources WHERE source_id = %s",
+                (source_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id = %s",
+                (existing_owner_id,),
+            )
