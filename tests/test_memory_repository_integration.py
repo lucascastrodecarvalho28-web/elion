@@ -590,3 +590,299 @@ def test_save_memory_rolls_back_when_source_insert_fails():
                 "DELETE FROM elion.elion_users WHERE user_id = %s",
                 (existing_owner_id,),
             )
+
+
+def test_add_version_rolls_back_when_source_association_fails():
+    database_url = os.getenv("ELION_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+
+    owner_id = uuid4()
+    memory_id = uuid4()
+    version_1_id = uuid4()
+    version_2_id = uuid4()
+    source_1_id = uuid4()
+    source_2_id = uuid4()
+
+    suffix = uuid4().hex
+    function_name = f"fail_memory_source_{suffix}"
+    trigger_name = f"fail_memory_trigger_{suffix}"
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_1_id,
+        memory_id=memory_id,
+    )
+
+    version_1 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_1_id,
+        version_number=1,
+        content="Conteúdo original.",
+        confidence=0.95,
+        source_ids=(source_1_id,),
+    )
+
+    version_2 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_2_id,
+        version_number=2,
+        content="Nova versão que deve sofrer rollback.",
+        confidence=0.98,
+        previous_version_id=version_1_id,
+        source_ids=(source_2_id,),
+    )
+
+    source_1 = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-test-original",
+        source_id=source_1_id,
+    )
+
+    source_2 = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-test-new",
+        source_id=source_2_id,
+    )
+
+    repository = MemoryRepository(
+        connection_factory=lambda: psycopg.connect(database_url)
+    )
+
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+            (owner_id,),
+        )
+
+    try:
+        repository.save_memory(memory, version_1, [source_1])
+
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                """
+                CREATE FUNCTION elion.fail_memory_source_insert()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Falha simulada na associação da fonte';
+                END;
+                $$
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE TRIGGER fail_memory_source_insert_trigger
+                BEFORE INSERT ON elion.memory_version_sources
+                FOR EACH ROW
+                EXECUTE FUNCTION elion.fail_memory_source_insert()
+                """
+            )
+
+        with pytest.raises(
+            psycopg.errors.RaiseException,
+            match="Falha simulada na associação da fonte",
+        ):
+            repository.add_version(
+                memory_id,
+                owner_id,
+                version_2,
+                [source_2],
+            )
+
+        loaded = repository.get_memory(memory_id, owner_id)
+
+        assert loaded is not None
+        loaded_memory, loaded_version, loaded_sources = loaded
+
+        assert loaded_memory.current_version_id == version_1_id
+        assert loaded_version.version_id == version_1_id
+        assert loaded_version.content == "Conteúdo original."
+        assert len(loaded_sources) == 1
+        assert loaded_sources[0].source_id == source_1_id
+
+        with psycopg.connect(database_url) as connection:
+            version_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_versions WHERE version_id = %s",
+                (version_2_id,),
+            ).fetchone()[0]
+
+            source_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_sources WHERE source_id = %s",
+                (source_2_id,),
+            ).fetchone()[0]
+
+        assert version_count == 0
+        assert source_count == 0
+
+    finally:
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                "DROP TRIGGER IF EXISTS fail_memory_source_insert_trigger ON elion.memory_version_sources"
+            )
+            connection.execute(
+                "DROP FUNCTION IF EXISTS elion.fail_memory_source_insert()"
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_sources WHERE owner_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_versions WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memories WHERE memory_id = %s",
+                (memory_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id = %s",
+                (owner_id,),
+            )
+
+
+def test_add_version_rolls_back_when_current_version_update_fails():
+    database_url = os.getenv("ELION_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+
+    owner_id = uuid4()
+    memory_id = uuid4()
+    version_1_id = uuid4()
+    version_2_id = uuid4()
+    source_1_id = uuid4()
+    source_2_id = uuid4()
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_1_id,
+        memory_id=memory_id,
+    )
+
+    version_1 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_1_id,
+        version_number=1,
+        content="Conteúdo original.",
+        confidence=0.95,
+        source_ids=(source_1_id,),
+    )
+
+    version_2 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_2_id,
+        version_number=2,
+        content="Nova versão que deve sofrer rollback.",
+        confidence=0.98,
+        previous_version_id=version_1_id,
+        source_ids=(source_2_id,),
+    )
+
+    source_1 = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-test-original",
+        source_id=source_1_id,
+    )
+
+    source_2 = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-test-new",
+        source_id=source_2_id,
+    )
+
+    repository = MemoryRepository(
+        connection_factory=lambda: psycopg.connect(database_url)
+    )
+
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+            (owner_id,),
+        )
+
+    try:
+        repository.save_memory(memory, version_1, [source_1])
+
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                """
+                CREATE FUNCTION elion.fail_memory_current_version_update()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Falha simulada na atualização da versão atual';
+                END;
+                $$
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE TRIGGER fail_memory_current_version_update_trigger
+                BEFORE UPDATE ON elion.memories
+                FOR EACH ROW
+                EXECUTE FUNCTION elion.fail_memory_current_version_update()
+                """
+            )
+
+        with pytest.raises(
+            psycopg.errors.RaiseException,
+            match="Falha simulada na atualização da versão atual",
+        ):
+            repository.add_version(
+                memory_id,
+                owner_id,
+                version_2,
+                [source_2],
+            )
+
+        loaded = repository.get_memory(memory_id, owner_id)
+
+        assert loaded is not None
+        loaded_memory, loaded_version, loaded_sources = loaded
+
+        assert loaded_memory.current_version_id == version_1_id
+        assert loaded_version.version_id == version_1_id
+        assert loaded_version.content == "Conteúdo original."
+        assert len(loaded_sources) == 1
+        assert loaded_sources[0].source_id == source_1_id
+
+        with psycopg.connect(database_url) as connection:
+            version_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_versions WHERE version_id = %s",
+                (version_2_id,),
+            ).fetchone()[0]
+
+            source_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_sources WHERE source_id = %s",
+                (source_2_id,),
+            ).fetchone()[0]
+
+        assert version_count == 0
+        assert source_count == 0
+
+    finally:
+        with psycopg.connect(database_url) as connection:
+            connection.execute(
+                "DROP TRIGGER IF EXISTS fail_memory_current_version_update_trigger ON elion.memories"
+            )
+            connection.execute(
+                "DROP FUNCTION IF EXISTS elion.fail_memory_current_version_update()"
+            )
