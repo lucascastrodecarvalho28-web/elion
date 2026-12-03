@@ -4,7 +4,11 @@ from elion.core.memory.postgres_client import create_postgres_connection
 
 
 def test_database_url_missing(monkeypatch):
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("ELION_DATABASE_URL", raising=False)
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://admin:secret@localhost/admin",
+    )
 
     with pytest.raises(ValueError, match="não foi configurada"):
         create_postgres_connection()
@@ -20,7 +24,7 @@ def test_database_url_missing(monkeypatch):
     ],
 )
 def test_invalid_database_url(monkeypatch, url):
-    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("ELION_DATABASE_URL", url)
 
     with pytest.raises(ValueError, match="formato inválido"):
         create_postgres_connection()
@@ -34,7 +38,7 @@ def test_create_postgres_connection(monkeypatch):
     database_url = "postgresql://user:password@localhost/database"
     expected_connection = Mock()
 
-    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("ELION_DATABASE_URL", database_url)
     monkeypatch.setattr(
         postgres_client.psycopg,
         "connect",
