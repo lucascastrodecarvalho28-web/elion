@@ -229,6 +229,9 @@ Os testes automatizados não substituem validações de serviços externos, audi
    especialmente a opção SET ROLE e o princípio do menor privilégio.
 
 **Evidência complementar sobre associação de roles em 05/12/2026:**
+- `elion_audit_login` foi utilizado no laboratório de auditoria; não foram encontradas referências à conta em `src/`, `tests/` ou `supabase/`.
+- Sua necessidade operacional não foi demonstrada; a configuração foi preservada, sem alteração de permissões.
+
 - `elion_app_login_probe` possui associação com `elion_backend` usando `INHERIT=true`, `SET ROLE=false` e `ADMIN OPTION=false`.
 - Os testes operacionais do Memory Repository e do Identity Resolver foram aprovados sem uso explícito de `SET ROLE`.
 - O login `elion_audit_login`, em outro ambiente PostgreSQL, possui `SET ROLE=true`; sua necessidade permanece em investigação.

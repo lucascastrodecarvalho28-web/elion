@@ -255,6 +255,15 @@ Não foi demonstrada necessidade de `SET ROLE` nesses fluxos. Isso não comprova
 
 Permanece pendente revisar a necessidade de `set_option=true` no login `elion_audit_login`. Nenhuma role, associação ou permissão foi alterada nesta investigação.
 
+**Finalidade e referências de `elion_audit_login`:**
+
+- A conta foi utilizada na validação operacional complementar do laboratório `elion_audit`.
+- A pesquisa no repositório não encontrou referências à conta em `src/`, `tests/` ou `supabase/`.
+- Sua única associação encontrada foi com `elion_backend`, com `inherit_option=true`, `set_option=true` e `admin_option=false`.
+- Não foi demonstrada necessidade de `SET ROLE` nos fluxos operacionais testados.
+- Não há evidência de que essa conta seja necessária à execução da aplicação.
+- A configuração foi preservada. Nenhuma permissão ou associação foi alterada.
+
 ## 5. Limitações e riscos residuais
 
 A auditoria possui escopo delimitado.
