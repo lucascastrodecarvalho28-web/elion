@@ -227,6 +227,14 @@ Os testes automatizados não substituem validações de serviços externos, audi
 
 7. Revisar a associação de roles do login operacional,
    especialmente a opção SET ROLE e o princípio do menor privilégio.
+
+**Evidência complementar sobre associação de roles em 05/12/2026:**
+- `elion_app_login_probe` possui associação com `elion_backend` usando `INHERIT=true`, `SET ROLE=false` e `ADMIN OPTION=false`.
+- Os testes operacionais do Memory Repository e do Identity Resolver foram aprovados sem uso explícito de `SET ROLE`.
+- O login `elion_audit_login`, em outro ambiente PostgreSQL, possui `SET ROLE=true`; sua necessidade permanece em investigação.
+- Nenhuma permissão ou associação foi alterada.
+- Detalhes e limitações registrados na seção 4.9 de `docs/auditoria-identity-resolver.md`.
+
 ## 9. Regra de atualização
 
 Funcionalidades planejadas não deverão ser apresentadas como implementadas.

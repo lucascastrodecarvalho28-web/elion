@@ -217,6 +217,44 @@ Em 05/12/2026, foi realizada uma segunda validação operacional independente, u
 
 Esta rodada não substitui a validação TLS realizada no banco `elion_identity_resolver_replay`, nem comprova a segurança integral da função SECURITY DEFINER ou do ambiente remoto.
 
+### 4.9 Comparação de associação de roles e validação de menor privilégio
+
+Em 05/12/2026, foi realizada uma análise complementar da associação de roles, comparando o login operacional `elion_app_login_probe` com o login utilizado no laboratório `elion_audit`.
+
+**Configuração do login operacional `elion_app_login_probe`:**
+
+| Propriedade | Resultado |
+|---|---|
+| Role concedida | `elion_backend` |
+| `inherit_option` | true |
+| `set_option` | false |
+| `admin_option` | false |
+
+Essa configuração foi consultada no banco `elion_memory_integration`. O mesmo login é utilizado nos testes operacionais do Identity Resolver, direcionados ao banco `elion_identity_resolver_replay`, no ambiente correspondente.
+
+**Evidências operacionais:**
+- O teste operacional do Memory Repository utiliza a fábrica padrão de conexão, sem executar `SET ROLE`.
+- Foram validados salvamento, recuperação, isolamento entre proprietários, versionamento e histórico de memórias.
+- O teste operacional do Identity Resolver também utiliza a conexão padrão, sem executar `SET ROLE`.
+- Foram validados TLS, resolução de identidade existente e inexistente e bloqueio de SELECT direto em `elion.user_identities`.
+- Os testes operacionais registrados foram aprovados.
+
+**Comparação com o laboratório `elion_audit`:**
+
+O login `elion_audit_login`, pertencente a outro ambiente PostgreSQL, apresentou `inherit_option=true`, `set_option=true` e `admin_option=false`.
+
+Nesse laboratório, o `SET ROLE elion_backend` foi aceito. Os privilégios testados durante a troca permaneceram: SELECT em `elion.memories` permitido, SELECT em `elion.user_identities` negado e EXECUTE do Identity Resolver permitido.
+
+Os resultados dos dois ambientes não devem ser confundidos: são logins e instâncias PostgreSQL distintas.
+
+**Conclusão delimitada:**
+
+Os testes fornecem evidência de que os fluxos operacionais exercitados do Memory Repository e do Identity Resolver funcionam com um login que herda os privilégios de `elion_backend` sem possuir a opção `SET ROLE`.
+
+Não foi demonstrada necessidade de `SET ROLE` nesses fluxos. Isso não comprova equivalência de todos os privilégios ou comportamentos possíveis, nem justifica alterar automaticamente a configuração do outro laboratório.
+
+Permanece pendente revisar a necessidade de `set_option=true` no login `elion_audit_login`. Nenhuma role, associação ou permissão foi alterada nesta investigação.
+
 ## 5. Limitações e riscos residuais
 
 A auditoria possui escopo delimitado.
