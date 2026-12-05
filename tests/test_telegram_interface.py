@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from uuid import uuid4
 
 from elion.core.assistant import ElionAssistant
 from elion.interfaces.telegram import (
@@ -29,10 +30,12 @@ def make_update(user_id=123, chat_type="private", text="Olá, ELION!"):
 def make_interface():
     assistant = ElionAssistant()
     assistant.process_message = Mock(return_value="Resposta de teste.")
+    identity_resolver = Mock(return_value=uuid4())
 
     interface = TelegramInterface(
         assistant=assistant,
         allowed_user_ids=frozenset({123}),
+        identity_resolver=identity_resolver,
     )
 
     return interface, assistant
@@ -80,6 +83,7 @@ def test_usuario_autorizado():
 
     asyncio.run(interface.handle_message(update, None))
 
+    interface.identity_resolver.assert_called_once_with("123")
     assistant.process_message.assert_called_once_with(
         "Olá, ELION!",
         user_id="telegram:123",
@@ -87,12 +91,56 @@ def test_usuario_autorizado():
     reply.assert_awaited_once_with("Resposta de teste.")
 
 
+
+
+def test_identidade_nao_cadastrada_e_bloqueada():
+    assistant = ElionAssistant()
+    assistant.process_message = Mock()
+    resolver = Mock(return_value=None)
+
+    interface = TelegramInterface(
+        assistant=assistant,
+        allowed_user_ids=frozenset({123}),
+        identity_resolver=resolver,
+    )
+
+    update, reply = make_update()
+    asyncio.run(interface.handle_message(update, None))
+
+    resolver.assert_called_once_with("123")
+    assistant.process_message.assert_not_called()
+    reply.assert_awaited_once_with(
+        "Sua identidade ainda não está cadastrada no ELION."
+    )
+
+
+def test_falha_no_resolver_bloqueia_processamento():
+    assistant = ElionAssistant()
+    assistant.process_message = Mock()
+    resolver = Mock(side_effect=RuntimeError("Falha simulada"))
+
+    interface = TelegramInterface(
+        assistant=assistant,
+        allowed_user_ids=frozenset({123}),
+        identity_resolver=resolver,
+    )
+
+    update, reply = make_update()
+    asyncio.run(interface.handle_message(update, None))
+
+    resolver.assert_called_once_with("123")
+    assistant.process_message.assert_not_called()
+    reply.assert_awaited_once_with(
+        "Não foi possível validar sua identidade no momento."
+    )
+
 def test_usuario_nao_autorizado():
     interface, assistant = make_interface()
     update, reply = make_update(user_id=999)
 
     asyncio.run(interface.handle_message(update, None))
 
+    interface.identity_resolver.assert_not_called()
     assistant.process_message.assert_not_called()
     reply.assert_awaited_once_with("Acesso não autorizado.")
 

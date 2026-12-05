@@ -1,5 +1,7 @@
 import asyncio
 import logging
+from collections.abc import Callable
+from uuid import UUID
 
 from telegram import Update
 from telegram.ext import (
@@ -10,6 +12,9 @@ from telegram.ext import (
 )
 
 from elion.core.assistant import ElionAssistant
+from elion.core.memory.identity_resolver import (
+    resolve_telegram_identity,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -61,6 +66,7 @@ class TelegramInterface:
         self,
         assistant: ElionAssistant,
         allowed_user_ids: frozenset[int],
+        identity_resolver: Callable[[str], UUID | None] | None = None,
     ):
         if not isinstance(assistant, ElionAssistant):
             raise TypeError("É necessário fornecer um ElionAssistant.")
@@ -85,6 +91,11 @@ class TelegramInterface:
 
         self.assistant = assistant
         self.allowed_user_ids = user_ids
+        self.identity_resolver = (
+            identity_resolver
+            if identity_resolver is not None
+            else resolve_telegram_identity
+        )
 
         # O núcleo ainda possui metadados mutáveis compartilhados.
         # Serializamos as chamadas até essa condição ser corrigida.
@@ -114,6 +125,26 @@ class TelegramInterface:
         text = message.text
 
         if not isinstance(text, str):
+            return
+
+        try:
+            internal_user_id = await asyncio.to_thread(
+                self.identity_resolver,
+                str(user.id),
+            )
+        except Exception:
+            logger.exception(
+                "Falha ao validar identidade do usuário Telegram."
+            )
+            await message.reply_text(
+                "Não foi possível validar sua identidade no momento."
+            )
+            return
+
+        if internal_user_id is None:
+            await message.reply_text(
+                "Sua identidade ainda não está cadastrada no ELION."
+            )
             return
 
         user_id = f"telegram:{user.id}"
