@@ -1,7 +1,7 @@
 # Auditoria de Segurança: Identity Resolver
 
 **Projeto:** ELION
-**Versão do relatório:** 0.1
+**Versão do relatório:** 0.2
 **Data:** 05/12/2026
 **Status:** Auditoria técnica local concluída, com validações externas pendentes.
 
@@ -263,6 +263,63 @@ Permanece pendente revisar a necessidade de `set_option=true` no login `elion_au
 - Não foi demonstrada necessidade de `SET ROLE` nos fluxos operacionais testados.
 - Não há evidência de que essa conta seja necessária à execução da aplicação.
 - A configuração foi preservada. Nenhuma permissão ou associação foi alterada.
+
+### 4.8 Revisão comparativa de privilégios e propriedade
+
+Em 05/12/2026, foi realizada uma revisão complementar dos dois
+bancos locais PostgreSQL 17.12:
+
+- `elion_memory_integration`.
+- `elion_identity_resolver_replay`.
+
+**Propriedade dos objetos:**
+
+- Os schemas `elion` e `elion_private` pertencem a `elion_admin`
+  nos dois bancos.
+- As seis tabelas examinadas também pertencem a `elion_admin`
+  nos dois bancos.
+- `elion_admin` possui atributo SUPERUSER no laboratório.
+- No banco de integração, a função
+  `elion_private.resolve_telegram_identity(text)` pertence a
+  `elion_admin`.
+- No replay, a mesma função pertence a
+  `elion_identity_resolver`, que não possui poderes administrativos.
+
+**Privilégios da role dedicada no replay:**
+
+- SELECT em `user_id`, `provider` e `external_id`.
+- Sem SELECT nas demais colunas examinadas.
+- Sem SELECT na tabela inteira.
+- Sem SELECT na tabela `elion.memories`.
+- O teste operacional confirmou a execução da função pelo login `elion_app_login_probe` no banco de replay.
+
+**Diferenças do banco de integração:**
+
+- A função continua pertencendo ao superusuário `elion_admin`.
+- O login operacional possui SELECT efetivo em
+  `elion.user_identities`, por meio dos privilégios de
+  `elion_backend`.
+- A role `elion_identity_resolver` não possui SELECT por coluna
+  nesse banco.
+- Essa configuração não deve ser confundida com a configuração
+  produzida pela quinta migração no replay.
+
+**Privilégios de PUBLIC:**
+
+- Não foram encontradas ACLs explícitas de `PUBLIC` nos schemas,
+  tabelas, colunas e funções examinados.
+- `has_function_privilege` confirmou que `PUBLIC` não pode executar
+  o Identity Resolver em nenhum dos dois bancos.
+- Não foram encontradas ACLs padrão personalizadas nos escopos
+  consultados em `pg_default_acl`.
+
+Esses resultados são limitados aos objetos e privilégios
+efetivamente examinados. Não representam uma auditoria exaustiva
+de todas as permissões possíveis do PostgreSQL.
+
+**Resultado:** a configuração do Identity Resolver no replay
+apresenta separação de privilégios superior à configuração
+observada no banco de integração.
 
 ## 5. Limitações e riscos residuais
 

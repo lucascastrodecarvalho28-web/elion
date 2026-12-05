@@ -1,6 +1,6 @@
 # Estado Atual do ELION
 
-**Versão:** 0.6
+**Versão:** 0.7
 **Data:** 05/12/2026
 **Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados operacionalmente em laboratórios PostgreSQL locais; conexão real com Telegram pendente.
 
@@ -184,10 +184,17 @@ As APIs reais ainda dependem de configuração e validação externa.
 - O `MemoryRepository` foi validado com sua factory padrão, utilizando `elion_app_login_probe`, que herda privilégios de `elion_backend`.
 - O teste operacional do repositório confirmou salvamento, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, RLS sem contexto e TLS ativo.
 - Testes comuns de integração do repositório utilizam conexão administrativa.
+- A necessidade operacional da opção SET na associação de `elion_audit_login` com `elion_backend` não foi demonstrada; essa conta permanece preservada no laboratório.
 - O Identity Resolver foi validado operacionalmente com `elion_app_login_probe` no banco isolado `elion_identity_resolver_replay`, que recebeu as cinco migrações.
 - A validação operacional do Identity Resolver confirmou resolução autorizada, retorno para identidade inexistente, TLS e bloqueio de consulta direta à tabela protegida.
 - As credenciais definitivas da aplicação e a validação operacional equivalente no Supabase remoto permanecem pendentes.
 - A auditoria completa de segurança do Identity Resolver permanece pendente; o teste operacional não cobre todas as propriedades da função `SECURITY DEFINER`.
+- A revisão complementar de privilégios em 05/12/2026 comparou `elion_memory_integration` e `elion_identity_resolver_replay`.
+- No replay, a função pertence à role dedicada `elion_identity_resolver`, com SELECT limitado a `user_id`, `provider` e `external_id`.
+- No banco de integração, a função pertence ao superusuário `elion_admin` e o login operacional possui privilégio efetivo de SELECT em `elion.user_identities` por herança de privilégios de `elion_backend`.
+- Os schemas e as seis tabelas examinadas pertencem a `elion_admin`, superusuário do laboratório, nos dois bancos.
+- Não foram encontradas ACLs explícitas de PUBLIC nos objetos examinados; a execução pública do Identity Resolver foi negada nos dois bancos.
+- Não foram encontradas ACLs padrão personalizadas nos escopos consultados. A revisão de privilégios efetivos e propriedade ainda possui escopo delimitado.
 - pgvector disponível, mas ainda não instalado; busca semântica e híbrida pendentes.
 - n8n ainda não integrado.
 - Voz e ferramentas externas ainda não implementadas.
