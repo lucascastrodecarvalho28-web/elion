@@ -1,19 +1,16 @@
 # Estado Atual do ELION
 
-Versão: 0.3
-Data: 03/12/2026
-Status: Núcleo conversacional implementado; memória PostgreSQL em desenvolvimento; integração real do Telegram pendente.
+**Versão:** 0.6
+**Data:** 05/12/2026
+**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados operacionalmente em laboratórios PostgreSQL locais; conexão real com Telegram pendente.
 
 ## 1. Situação geral
-O ELION possui núcleo conversacional, provedores intercambiáveis
-e interface Telegram implementada.
 
-A memória conversacional utiliza persistência SQLite. A Global Memory
-está em desenvolvimento, com persistência de memórias, versões e fontes
-em PostgreSQL.
+O ELION possui núcleo conversacional, provedores intercambiáveis e interface Telegram implementada.
 
-A conexão real com Telegram e a utilização de IA real pela interface
-ainda não foram validadas.
+A memória conversacional utiliza persistência SQLite. A Global Memory possui modelos, persistência de memórias, versões e fontes em PostgreSQL, com integração funcional do repositório validada em ambiente local de testes.
+
+A conexão real com Telegram e a utilização de IA real pela interface ainda não foram validadas.
 
 ## 2. Funcionalidades implementadas
 
@@ -45,7 +42,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Isolamento de sessões por usuário.
 - Persistência e exclusão de conversas.
 
-**Global Memory em desenvolvimento:**
+**Global Memory:**
 - Modelos de memória, versões e fontes.
 - Cliente Supabase.
 - Cliente PostgreSQL com psycopg.
@@ -55,7 +52,43 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Associação entre versões e fontes.
 - Isolamento por proprietário nas consultas do repositório.
 - Abstração de provedores de embeddings.
-- Migração inicial de identidade dos usuários aplicada no Supabase.
+- Estrutura de identidade dos usuários no Supabase.
+- Migrações de segurança e políticas RLS.
+- MemoryRepository validado em PostgreSQL real, em ambiente local de integração.
+
+**Validação do Memory Repository em 05/12/2026:**
+- PostgreSQL 17.12.
+- Banco isolado `elion_memory_integration`.
+- 9 testes específicos de integração aprovados.
+- Persistência, versionamento e fontes testados.
+- Rollback de operações com falha testado.
+- Isolamento entre proprietários testado com RLS e `SET ROLE elion_backend`.
+- Banco sem registros residuais após a execução.
+- Nenhum trigger temporário restante.
+
+**Validação operacional da conexão PostgreSQL para o Memory Repository em 05/12/2026:**
+- PostgreSQL 17.12 no laboratório local `elion-identity-audit`.
+- Banco utilizado: `elion_memory_integration`.
+- Certificado TLS local autoassinado, com chave privada restrita ao usuário `postgres`.
+- SSL habilitado e confirmado com `SHOW ssl = on`.
+- Conexão estabelecida pelo próprio `create_postgres_connection()`.
+- `sslmode=require` mantido na aplicação.
+- `pg_stat_ssl` confirmou `ssl = true` na sessão Python.
+- Usuário autenticado: `elion_app_login_probe`, membro de `elion_backend` com privilégios herdados.
+- Psycopg 3.3.9 no ambiente virtual Python 3.14.2.
+- Nenhuma alteração no código da aplicação para contornar a configuração TLS.
+- Certificado autoassinado utilizado exclusivamente no laboratório; validação da identidade do servidor ainda não realizada.
+
+**Validação operacional do Identity Resolver em 05/12/2026:**
+- Banco isolado `elion_identity_resolver_replay`.
+- Migrações 1 a 5 aplicadas no laboratório local.
+- Conexão pelo login restrito `elion_app_login_probe`.
+- TLS confirmado por `pg_stat_ssl`.
+- Resolução de identidade Telegram existente validada.
+- Identidade inexistente retorna `None`.
+- Consulta direta do backend à tabela `elion.user_identities` bloqueada por `InsufficientPrivilege`.
+- Teste automatizado com preparação e limpeza administrativa dos registros fictícios.
+- Validação restrita ao laboratório local; não representa validação operacional no Supabase remoto nem auditoria completa de segurança da função.
 
 ### 2.4 Telegram
 - python-telegram-bot 22.8.
@@ -75,10 +108,16 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
-- 693 testes aprovados na suíte completa em 03/12/2026.
-- 20 testes aprovados nos arquivos do repositório de memória.
+- 710 testes aprovados na suíte completa em 05/12/2026, na execução mais recente.
+- 9 testes específicos de integração PostgreSQL aprovados.
+- Teste operacional do MemoryRepository aprovado, utilizando a factory padrão, login restrito e TLS.
+- Teste operacional do Identity Resolver aprovado, utilizando o banco isolado com as cinco migrações de segurança.
 - Testes de núcleo, memória, provedores, Telegram e inicialização.
-- Verificação de sintaxe Python e formatação do diff concluídas.
+- Testes de persistência, versionamento, fontes e rollback.
+- Teste específico de isolamento RLS entre proprietários.
+- Verificação de limpeza do banco de integração após os testes.
+- Verificação de ausência de triggers temporários.
+- `git diff --check` executado sem erros.
 
 ## 3. Arquivos relevantes
 - main.py
@@ -86,12 +125,21 @@ As APIs reais ainda dependem de configuração e validação externa.
 - src/elion/core/
 - src/elion/interfaces/telegram.py
 - src/elion/core/memory/
+- src/elion/core/memory/identity_resolver.py
 - supabase/migrations/20261112215828_create_elion_identity.sql
 - supabase/migrations/20261203090000_create_global_memory_core.sql
+- supabase/migrations/20261203214431_secure_elion_identity.sql
+- supabase/migrations/20261203221842_secure_global_memory.sql
+- supabase/migrations/20261204100000_secure_identity_resolver_role.sql
+- supabase/drafts/secure_identity_resolver_review.sql
 - tests/test_telegram_interface.py
 - tests/test_telegram_startup.py
 - tests/test_memory_repository.py
+- tests/test_memory_repository_operational.py
+- tests/test_identity_resolver.py
+- tests/test_identity_resolver_operational.py
 - tests/test_memory_repository_integration.py
+- tests/test_memory_repository_rls.py
 - tests/test_memory_versions.py
 - tests/test_memory_sources.py
 - tests/test_memory_embeddings.py
@@ -102,9 +150,11 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Python 3.14.2.
 - GitHub Codespaces.
 - pytest 9.2.0.
+- PostgreSQL 17.12 no laboratório local de integração.
 - python-telegram-bot 22.8.
 - google-genai.
 - openai.
+- psycopg.
 
 ## 5. Configuração Telegram
 - ELION_TELEGRAM_BOT_TOKEN.
@@ -117,26 +167,55 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Conexão real com Telegram ainda não validada.
 - IA real pelo Telegram ainda não validada.
 - Processamento serializado devido a metadados mutáveis compartilhados.
-- Supabase/PostgreSQL parcialmente integrados à Global Memory.
-- Conexão utilizando a role dedicada elion_backend ainda não validada.
+- Global Memory ainda em desenvolvimento.
+- O `MemoryRepository` foi validado com sua factory padrão, utilizando `elion_app_login_probe`, que herda privilégios de `elion_backend`.
+- O teste operacional do repositório confirmou salvamento, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, RLS sem contexto e TLS ativo.
+- Testes comuns de integração do repositório utilizam conexão administrativa.
+- O Identity Resolver foi validado operacionalmente com `elion_app_login_probe` no banco isolado `elion_identity_resolver_replay`, que recebeu as cinco migrações.
+- A validação operacional do Identity Resolver confirmou resolução autorizada, retorno para identidade inexistente, TLS e bloqueio de consulta direta à tabela protegida.
+- As credenciais definitivas da aplicação e a validação operacional equivalente no Supabase remoto permanecem pendentes.
+- A auditoria completa de segurança do Identity Resolver permanece pendente; o teste operacional não cobre todas as propriedades da função `SECURITY DEFINER`.
 - pgvector disponível, mas ainda não instalado; busca semântica e híbrida pendentes.
 - n8n ainda não integrado.
 - Voz e ferramentas externas ainda não implementadas.
 
 ## 7. Qualidade e validação
-Última execução completa: 693 testes aprovados em 03/12/2026.
-Testes específicos do repositório de memória: 20 aprovados.
-Commit da implementação do histórico de versões: cc7e102.
-Push para o GitHub confirmado.
-Os testes automatizados não substituem validações de serviços externos.
+
+**Última execução completa:** 710 testes aprovados em 05/12/2026, em 5,65 segundos.
+
+**Testes específicos de integração PostgreSQL:** 9 aprovados.
+
+**Ambientes de integração e operação:** `elion_memory_integration` e `elion_identity_resolver_replay`, ambos em PostgreSQL 17.x no laboratório local.
+
+**Verificações complementares:**
+- Isolamento RLS entre proprietários.
+- Rollback de operações com falha.
+- Limpeza dos registros temporários.
+- Ausência de triggers temporários.
+- `git diff --check` sem erros.
+- Conexão real pelo cliente PostgreSQL do ELION com TLS confirmado.
+- Teste operacional do Memory Repository realizado com usuário de aplicação restrito.
+- Teste operacional do Identity Resolver realizado em banco separado com as cinco migrações aplicadas.
+- Bloqueio de acesso direto à tabela de identidades confirmado para o login operacional.
+
+**Histórico anterior:** 693 testes aprovados em 03/12/2026.
+
+**Commit da implementação do histórico de versões:** cc7e102.
+
+Os testes automatizados não substituem validações de serviços externos, auditorias de segurança ou testes operacionais com as credenciais definitivas da aplicação.
 
 ## 8. Próximas etapas
-1. Corrigir e validar a configuração segura da conexão PostgreSQL com elion_backend.
-2. Definir e aplicar privilégios mínimos necessários ao backend.
-3. Validar persistência, versionamento e isolamento da Global Memory usando a role dedicada.
+1. Auditar se os privilégios herdados de `elion_backend` são mínimos para as operações necessárias.
+2. Revisar as propriedades de segurança da função `SECURITY DEFINER` do Identity Resolver.
+3. Planejar a validação com credenciais definitivas e no ambiente remoto, sem confundir esses resultados com os testes locais.
 4. Planejar a instalação do pgvector e implementar a busca semântica.
 5. Validar a conexão real com Telegram e um provedor de IA.
 6. Evoluir a integração do Pense Bem e das automações.
 
 ## 9. Regra de atualização
+
 Funcionalidades planejadas não deverão ser apresentadas como implementadas.
+
+Resultados de testes deverão identificar o ambiente utilizado, o escopo validado e as limitações existentes.
+
+Validações funcionais, operacionais e de segurança deverão ser documentadas separadamente.

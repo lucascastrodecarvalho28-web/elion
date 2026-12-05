@@ -1,0 +1,225 @@
+# Auditoria de Segurança: Identity Resolver
+
+**Projeto:** ELION
+**Versão do relatório:** 0.1
+**Data:** 05/12/2026
+**Status:** Auditoria técnica local concluída, com validações externas pendentes.
+
+---
+
+## 1. Objetivo
+
+Registrar a análise de segurança da função
+`elion_private.resolve_telegram_identity(TEXT)` e da role
+`elion_identity_resolver`.
+
+A auditoria busca verificar a separação de privilégios, a aplicação
+de Row Level Security (RLS), as permissões de execução e as proteções
+da função SECURITY DEFINER.
+
+## 2. Escopo
+
+Foram examinados:
+
+- Migração inicial de identidade.
+- Migração de segurança da identidade.
+- Migração de criação da role dedicada.
+- Implementação Python do Identity Resolver.
+- Propriedades efetivas da função no PostgreSQL.
+- Atributos e associações das roles.
+- Privilégios dos schemas e da tabela.
+- Políticas RLS.
+- Permissões efetivas de execução.
+- Teste operacional com conexão real ao PostgreSQL local.
+
+### 2.1 Ambiente
+
+- PostgreSQL 17.12 no laboratório local.
+- Banco `elion_identity_resolver_replay`.
+- Login operacional `elion_app_login_probe`.
+- Role administrativa de laboratório `elion_admin`.
+- Role funcional `elion_backend`.
+- Role dedicada `elion_identity_resolver`.
+- Conexão TLS confirmada por `pg_stat_ssl`.
+
+As cinco migrações existentes foram aplicadas sequencialmente
+no banco isolado de replay. Elas abrangem a estrutura inicial de
+identidade, a Global Memory e suas respectivas configurações de
+segurança.
+
+Esta auditoria não representa uma validação operacional no Supabase
+remoto.
+
+## 3. Arquivos examinados
+
+- `supabase/migrations/20261112215828_create_elion_identity.sql`
+- `supabase/migrations/20261203090000_create_global_memory_core.sql`
+- `supabase/migrations/20261203214431_secure_elion_identity.sql`
+- `supabase/migrations/20261203221842_secure_global_memory.sql`
+- `supabase/migrations/20261204100000_secure_identity_resolver_role.sql`
+- `src/elion/core/memory/identity_resolver.py`
+- `tests/test_identity_resolver.py`
+- `tests/test_identity_resolver_operational.py`
+
+## 4. Resultados da auditoria
+
+### 4.1 Função SECURITY DEFINER
+
+Propriedades observadas no catálogo PostgreSQL:
+
+- Proprietário: `elion_identity_resolver`.
+- `SECURITY DEFINER`: habilitado.
+- `search_path`: vazio (`""`).
+- Linguagem: PL/pgSQL.
+- Volatilidade: STABLE.
+
+A definição utiliza o nome qualificado
+`elion.user_identities`, evitando depender da resolução de objetos
+pelo search_path.
+
+**Resultado:** conforme os critérios examinados.
+
+### 4.2 Role dedicada
+
+A role `elion_identity_resolver` apresentou:
+
+- NOSUPERUSER.
+- NOCREATEROLE.
+- NOCREATEDB.
+- NOLOGIN.
+- NOREPLICATION.
+- NOBYPASSRLS.
+- NOINHERIT.
+
+Não foram encontradas associações registradas de entrada ou saída
+envolvendo a role dedicada nas consultas realizadas.
+
+**Resultado:** conforme os critérios examinados.
+
+### 4.3 Permissões dos schemas
+
+| Schema | USAGE | CREATE |
+|---|---|---|
+| `elion` | Sim | Não |
+| `elion_private` | Sim | Não |
+
+A role dedicada possui acesso de utilização aos schemas necessários,
+sem permissão de criação de objetos.
+
+**Resultado:** conforme os critérios examinados.
+
+### 4.4 Permissões da tabela
+
+Na tabela `elion.user_identities`:
+
+| Permissão | Backend | Resolver |
+|---|---|---|
+| SELECT na tabela inteira | Não | Não |
+| SELECT em `user_id` | Não | Sim |
+| SELECT em `provider` | Não | Sim |
+| SELECT em `external_id` | Não | Sim |
+| SELECT em `identity_id` | Não | Não |
+
+O proprietário da tabela é `elion_admin`, enquanto o proprietário
+da função é `elion_identity_resolver`.
+
+**Resultado:** separação de privilégios confirmada nas consultas.
+
+### 4.5 Row Level Security
+
+A tabela apresentou:
+
+- RLS habilitado.
+- FORCE ROW LEVEL SECURITY habilitado.
+- Política permissiva limitada ao provedor Telegram.
+- Política restritiva também limitada ao provedor Telegram.
+
+As duas políticas foram encontradas no catálogo `pg_policies`.
+
+**Resultado:** configuração observada coerente com o objetivo da role.
+
+### 4.6 Permissões de execução
+
+Resultados de `has_function_privilege` e `pg_has_role`:
+
+| Papel | EXECUTE | Membro do resolver |
+|---|---|---|
+| `elion_app_login_probe` | Sim | Não |
+| `elion_backend` | Sim | Não |
+| `elion_identity_resolver` | Sim | Sim |
+| `anon` | Não | Não |
+| `authenticated` | Não | Não |
+| `service_role` | Não | Não |
+| `elion_admin` | Sim | Sim |
+
+A associação indicada para `elion_admin` decorre de seu privilégio
+de superusuário no laboratório e não deve ser interpretada como
+concessão explícita da migração.
+
+A própria role dedicada é considerada membro de si mesma pela
+verificação `pg_has_role`.
+
+A ACL da função não apresentou concessão de EXECUTE para PUBLIC,
+anon, authenticated ou service_role.
+
+**Resultado:** permissões observadas coerentes com o desenho esperado.
+
+### 4.7 Teste operacional
+
+O teste `test_identity_resolver_operational.py` confirmou:
+
+- Conexão com `elion_app_login_probe`.
+- Utilização do banco isolado de replay.
+- TLS ativo.
+- Resolução de identidade Telegram existente.
+- Retorno `None` para identidade inexistente.
+- Bloqueio de SELECT direto na tabela protegida.
+- Limpeza administrativa dos registros fictícios do teste.
+
+O teste unitário também cobre entradas inválidas e propagação
+de erros de banco.
+
+**Resultado:** teste operacional aprovado no laboratório local.
+
+## 5. Limitações e riscos residuais
+
+A auditoria possui escopo delimitado.
+
+Permanecem pendentes:
+
+1. Validação equivalente no Supabase remoto.
+2. Validação com as credenciais definitivas da aplicação.
+3. Revisão independente de todas as propriedades da função
+   SECURITY DEFINER e de seus objetos dependentes.
+4. Avaliação de segurança do processo completo de associação entre
+   identidade externa e usuário interno.
+5. Teste de integração real com a API do Telegram.
+
+Os testes realizados não comprovam a segurança de toda a arquitetura
+de autenticação do ELION.
+
+A validação local também não substitui uma auditoria formal de
+segurança.
+
+## 6. Conclusão
+
+As verificações realizadas no PostgreSQL local apresentaram
+resultados coerentes com o desenho de segurança da quinta migração.
+
+Não foi identificada, neste escopo, uma falha que justifique
+imediatamente uma nova migração.
+
+A role dedicada possui privilégios restritos, a função utiliza
+SECURITY DEFINER com search_path vazio, o backend não possui leitura
+direta da tabela de identidades e o acesso operacional pela função
+foi confirmado.
+
+**Conclusão:** auditoria técnica local favorável dentro do escopo
+das verificações realizadas. Não equivale a uma certificação de
+segurança, análise exaustiva de exploração ou validação remota.
+
+## 7. Histórico
+
+- 05/12/2026: análise das migrações, implementação Python,
+  catálogos PostgreSQL, roles, RLS, ACL e teste operacional.
+- 05/12/2026: conclusão favorável no escopo do laboratório local.
