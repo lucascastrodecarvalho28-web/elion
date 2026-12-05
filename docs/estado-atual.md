@@ -90,6 +90,19 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Teste automatizado com preparação e limpeza administrativa dos registros fictícios.
 - Validação restrita ao laboratório local; não representa validação operacional no Supabase remoto nem auditoria completa de segurança da função.
 
+**Validação operacional complementar do Identity Resolver em 05/12/2026:**
+- PostgreSQL 17.12, banco local isolado `elion_audit`.
+- Login operacional `elion_audit_login`, membro de `elion_backend`.
+- Autenticação por senha confirmada.
+- SELECT direto em `elion.user_identities` negado.
+- SELECT em `elion.memories` permitido.
+- EXECUTE da função `resolve_telegram_identity` permitido.
+- Identificador inexistente retornou NULL.
+- Identidade Telegram fictícia existente retornou o UUID associado corretamente.
+- Registros fictícios removidos e ausência de resíduos confirmada.
+- Conexão realizada com `sslmode=disable`; esta rodada não valida TLS.
+- Resultado complementar e independente do teste no banco `elion_identity_resolver_replay`.
+
 ### 2.4 Telegram
 - python-telegram-bot 22.8.
 - TelegramInterface.
@@ -212,6 +225,8 @@ Os testes automatizados não substituem validações de serviços externos, audi
 5. Validar a conexão real com Telegram e um provedor de IA.
 6. Evoluir a integração do Pense Bem e das automações.
 
+7. Revisar a associação de roles do login operacional,
+   especialmente a opção SET ROLE e o princípio do menor privilégio.
 ## 9. Regra de atualização
 
 Funcionalidades planejadas não deverão ser apresentadas como implementadas.

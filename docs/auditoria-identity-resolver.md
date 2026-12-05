@@ -181,6 +181,42 @@ de erros de banco.
 
 **Resultado:** teste operacional aprovado no laboratório local.
 
+### 4.8 Validação operacional complementar no laboratório elion_audit
+
+Em 05/12/2026, foi realizada uma segunda validação operacional independente, utilizando o banco local `elion_audit`.
+
+**Ambiente:**
+- PostgreSQL 17.12.
+- Container `elion-migration-audit`.
+- Banco `elion_audit`.
+- Login operacional `elion_audit_login`.
+- Role funcional herdada: `elion_backend`.
+- Conexão TCP local pela porta 5434.
+- `sslmode=disable`; portanto, esta rodada não valida TLS.
+
+**Permissões efetivas verificadas:**
+
+| Verificação | Resultado |
+|---|---|
+| SELECT direto em `elion.user_identities` | Negado |
+| SELECT em `elion.memories` | Permitido |
+| EXECUTE em `resolve_telegram_identity(text)` | Permitido |
+
+**Testes funcionais:**
+- Identificador Telegram inexistente (`123456789`) retornou NULL.
+- Identificador fictício existente (`987654321`) retornou o UUID correto do usuário associado.
+- Consulta direta à tabela `elion.user_identities` resultou em `permission denied for table user_identities`.
+
+**Limpeza:**
+- Registro fictício removido de `elion.user_identities`.
+- Usuário fictício removido de `elion.elion_users`.
+- Transação confirmada com COMMIT.
+- Consulta posterior confirmou zero registros restantes nas duas tabelas.
+
+**Resultado:** validação operacional complementar aprovada no escopo dos testes realizados.
+
+Esta rodada não substitui a validação TLS realizada no banco `elion_identity_resolver_replay`, nem comprova a segurança integral da função SECURITY DEFINER ou do ambiente remoto.
+
 ## 5. Limitações e riscos residuais
 
 A auditoria possui escopo delimitado.
@@ -223,3 +259,4 @@ segurança, análise exaustiva de exploração ou validação remota.
 - 05/12/2026: análise das migrações, implementação Python,
   catálogos PostgreSQL, roles, RLS, ACL e teste operacional.
 - 05/12/2026: conclusão favorável no escopo do laboratório local.
+- 05/12/2026: validação operacional complementar no banco `elion_audit`, incluindo autenticação, permissões efetivas, resolução de identidade existente e inexistente, bloqueio de SELECT direto e limpeza dos dados fictícios.
