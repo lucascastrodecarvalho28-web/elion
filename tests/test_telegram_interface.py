@@ -86,7 +86,7 @@ def test_usuario_autorizado():
     interface.identity_resolver.assert_called_once_with("123")
     assistant.process_message.assert_called_once_with(
         "Olá, ELION!",
-        user_id="telegram:123",
+        user_id=str(interface.identity_resolver.return_value),
     )
     reply.assert_awaited_once_with("Resposta de teste.")
 

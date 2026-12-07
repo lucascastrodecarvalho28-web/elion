@@ -147,7 +147,7 @@ class TelegramInterface:
             )
             return
 
-        user_id = f"telegram:{user.id}"
+        user_id = str(internal_user_id)
 
         try:
             async with self._processing_lock:
