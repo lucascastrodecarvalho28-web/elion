@@ -5,6 +5,8 @@ from uuid import uuid4
 
 from elion.core.assistant import ElionAssistant
 from elion.core.conversation.manager import SessionManager
+from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
+from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.storage import InMemoryConversationStorage
 from elion.core.providers.base import BaseAIProvider
 from elion.interfaces.telegram import TelegramInterface
@@ -161,3 +163,85 @@ def test_telegram_isola_historico_entre_usuarios():
 
     reply1.assert_awaited_once()
     reply2.assert_awaited_once()
+
+
+def test_telegram_recupera_conversa_sqlite_apos_reinicializacao(tmp_path):
+    database = tmp_path / "elion.db"
+    internal_user_id = str(uuid4())
+
+    resolver = lambda external_id: (
+        internal_user_id if external_id == "123" else None
+    )
+
+    # Primeira execução do ELION.
+    first_provider = IntegrationProvider()
+    first_storage = SQLiteConversationStorage(str(database))
+    first_manager = SessionManager(storage=first_storage)
+
+    first_assistant = ElionAssistant(
+        provider=first_provider,
+        session_manager=first_manager,
+    )
+
+    first_interface = TelegramInterface(
+        assistant=first_assistant,
+        allowed_user_ids=frozenset({123}),
+        identity_resolver=resolver,
+    )
+
+    update1, reply1 = make_update(123, "Meu nome é Lucas.")
+
+    asyncio.run(first_interface.handle_message(update1, None))
+
+    reply1.assert_awaited_once()
+
+    # Simula o encerramento do processo e da conexão SQLite.
+    first_storage.close()
+
+    # Segunda execução: nova conexão e novas instâncias.
+    second_provider = IntegrationProvider()
+    second_storage = SQLiteConversationStorage(str(database))
+    second_manager = SessionManager(storage=second_storage)
+
+    second_assistant = ElionAssistant(
+        provider=second_provider,
+        session_manager=second_manager,
+    )
+
+    second_interface = TelegramInterface(
+        assistant=second_assistant,
+        allowed_user_ids=frozenset({123}),
+        identity_resolver=resolver,
+    )
+
+    try:
+        update2, reply2 = make_update(123, "Qual é o meu nome?")
+
+        asyncio.run(second_interface.handle_message(update2, None))
+
+        reply2.assert_awaited_once()
+
+        assert len(second_provider.conversations) == 1
+
+        recovered_history = second_provider.conversations[0]
+
+        assert any(
+            item["role"] == "user"
+            and item["content"] == "Meu nome é Lucas."
+            for item in recovered_history
+        )
+
+        assert any(
+            item["role"] == "assistant"
+            and item["content"] == "Resposta: Meu nome é Lucas."
+            for item in recovered_history
+        )
+
+        assert any(
+            item["role"] == "user"
+            and item["content"] == "Qual é o meu nome?"
+            for item in recovered_history
+        )
+
+    finally:
+        second_storage.close()
