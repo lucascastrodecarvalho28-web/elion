@@ -1,7 +1,7 @@
 # Estado Atual do ELION
 
-**Versão:** 0.7
-**Data:** 05/12/2026
+**Versão:** 0.8
+**Data:** 08/12/2026
 **Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados operacionalmente em laboratórios PostgreSQL locais; conexão real com Telegram pendente.
 
 ## 1. Situação geral
@@ -103,6 +103,18 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Conexão realizada com `sslmode=disable`; esta rodada não valida TLS.
 - Resultado complementar e independente do teste no banco `elion_identity_resolver_replay`.
 
+**Validação operacional complementar do Memory Repository em 08/12/2026:**
+- PostgreSQL 17 no laboratório local isolado `elion_memory_test`.
+- Conexão operacional do repositório pela variável `ELION_MEMORY_DATABASE_URL`.
+- Login operacional `elion_memory_login`, associado a `elion_backend` com `INHERIT=false` e `SET=true`.
+- Preparação, inspeção administrativa e limpeza dos testes pela variável `ELION_OPERATIONAL_TEST_ADMIN_URL`, utilizando `elion_test_admin`.
+- Separação entre operações administrativas de teste e operações executadas pelo repositório.
+- Contexto operacional configurado por `SET LOCAL ROLE` e `app.current_user_id`.
+- Isolamento entre proprietários, bloqueio de DELETE e bloqueio de transferência de propriedade validados.
+- 10 testes específicos de integração e operação aprovados.
+- Suíte completa: 718 testes aprovados e 1 ignorado.
+- Validação realizada em laboratório local; não representa validação no Supabase remoto nem auditoria completa de segurança em produção.
+
 ### 2.4 Telegram
 - python-telegram-bot 22.8.
 - TelegramInterface.
@@ -121,9 +133,9 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
-- 710 testes aprovados na suíte completa em 05/12/2026, na execução mais recente.
-- 9 testes específicos de integração PostgreSQL aprovados.
-- Teste operacional do MemoryRepository aprovado, utilizando a factory padrão, login restrito e TLS.
+- 718 testes aprovados e 1 ignorado na suíte completa em 08/12/2026.
+- 10 testes específicos de integração e operação PostgreSQL aprovados.
+- Teste operacional do MemoryRepository aprovado com a conexão dedicada, login `elion_memory_login`, contexto por transação e TLS.
 - Teste operacional do Identity Resolver aprovado, utilizando o banco isolado com as cinco migrações de segurança.
 - Testes de núcleo, memória, provedores, Telegram e inicialização.
 - Testes de persistência, versionamento, fontes e rollback.
@@ -181,9 +193,11 @@ As APIs reais ainda dependem de configuração e validação externa.
 - IA real pelo Telegram ainda não validada.
 - Processamento serializado devido a metadados mutáveis compartilhados.
 - Global Memory ainda em desenvolvimento.
-- O `MemoryRepository` foi validado com sua factory padrão, utilizando `elion_app_login_probe`, que herda privilégios de `elion_backend`.
-- O teste operacional do repositório confirmou salvamento, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, RLS sem contexto e TLS ativo.
-- Testes comuns de integração do repositório utilizam conexão administrativa.
+- O `MemoryRepository` utiliza a conexão operacional dedicada por `ELION_MEMORY_DATABASE_URL`, com o login `elion_memory_login` e contexto de proprietário configurado por transação.
+- Os testes de integração separam operações administrativas de preparação e limpeza, realizadas por `ELION_OPERATIONAL_TEST_ADMIN_URL`, das operações executadas pelo repositório.
+- A validação local confirmou persistência, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, bloqueio de DELETE, bloqueio de transferência de propriedade e TLS ativo.
+- A role `elion_test_admin` e sua capacidade de bypass de RLS são exclusivas do laboratório de testes e não devem ser utilizadas pela aplicação.
+**Registros históricos da auditoria de 05/12/2026:**
 - A necessidade operacional da opção SET na associação de `elion_audit_login` com `elion_backend` não foi demonstrada; essa conta permanece preservada no laboratório.
 - O Identity Resolver foi validado operacionalmente com `elion_app_login_probe` no banco isolado `elion_identity_resolver_replay`, que recebeu as cinco migrações.
 - A validação operacional do Identity Resolver confirmou resolução autorizada, retorno para identidade inexistente, TLS e bloqueio de consulta direta à tabela protegida.
@@ -201,11 +215,11 @@ As APIs reais ainda dependem de configuração e validação externa.
 
 ## 7. Qualidade e validação
 
-**Última execução completa:** 710 testes aprovados em 05/12/2026, em 5,65 segundos.
+**Última execução completa:** 718 testes aprovados e 1 ignorado em 08/12/2026, em 5,19 segundos.
 
-**Testes específicos de integração PostgreSQL:** 9 aprovados.
+**Testes específicos de integração e operação PostgreSQL:** 10 aprovados em 08/12/2026.
 
-**Ambientes de integração e operação:** `elion_memory_integration` e `elion_identity_resolver_replay`, ambos em PostgreSQL 17.x no laboratório local.
+**Ambientes recentes de validação:** `elion_memory_test` para o Memory Repository e `elion_identity_resolver_replay` e `elion_audit` para validações anteriores do Identity Resolver, em PostgreSQL local.
 
 **Verificações complementares:**
 - Isolamento RLS entre proprietários.
@@ -214,7 +228,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Ausência de triggers temporários.
 - `git diff --check` sem erros.
 - Conexão real pelo cliente PostgreSQL do ELION com TLS confirmado.
-- Teste operacional do Memory Repository realizado com usuário de aplicação restrito.
+- Teste operacional do Memory Repository realizado com `elion_memory_login`, separado do acesso administrativo utilizado na preparação e limpeza dos testes.
 - Teste operacional do Identity Resolver realizado em banco separado com as cinco migrações aplicadas.
 - Bloqueio de acesso direto à tabela de identidades confirmado para o login operacional.
 
@@ -225,15 +239,12 @@ As APIs reais ainda dependem de configuração e validação externa.
 Os testes automatizados não substituem validações de serviços externos, auditorias de segurança ou testes operacionais com as credenciais definitivas da aplicação.
 
 ## 8. Próximas etapas
-1. Auditar se os privilégios herdados de `elion_backend` são mínimos para as operações necessárias.
+1. Auditar os privilégios efetivos de `elion_backend` e a associação de `elion_memory_login`, considerando `INHERIT=false`, `SET=true` e o princípio do menor privilégio.
 2. Revisar as propriedades de segurança da função `SECURITY DEFINER` do Identity Resolver.
-3. Planejar a validação com credenciais definitivas e no ambiente remoto, sem confundir esses resultados com os testes locais.
+3. Planejar a validação com credenciais definitivas e no Supabase remoto, sem confundir esses resultados com os testes locais.
 4. Planejar a instalação do pgvector e implementar a busca semântica.
 5. Validar a conexão real com Telegram e um provedor de IA.
 6. Evoluir a integração do Pense Bem e das automações.
-
-7. Revisar a associação de roles do login operacional,
-   especialmente a opção SET ROLE e o princípio do menor privilégio.
 
 **Evidência complementar sobre associação de roles em 05/12/2026:**
 - `elion_audit_login` foi utilizado no laboratório de auditoria; não foram encontradas referências à conta em `src/`, `tests/` ou `supabase/`.
