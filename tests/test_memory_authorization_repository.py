@@ -43,7 +43,8 @@ def test_save_authorization_executes_insert():
 
     repository.save_authorization(authorization)
 
-    assert cursor.execute.call_count == 2
+    assert cursor.execute.call_count == 1
+    assert connection.execute.call_count == 2
     assert "INSERT INTO elion.memory_authorizations" in cursor.execute.call_args[0][0]
 
 
@@ -108,7 +109,8 @@ def test_get_authorization_returns_authorization():
     )
 
     assert result == authorization
-    assert cursor.execute.call_count == 2
+    assert cursor.execute.call_count == 1
+    assert connection.execute.call_count == 2
 
 
 def test_get_authorization_returns_none_when_not_found():

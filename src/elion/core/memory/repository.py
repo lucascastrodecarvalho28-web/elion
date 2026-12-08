@@ -3,7 +3,8 @@ from collections.abc import Callable, Sequence
 from psycopg import Connection
 
 from elion.core.memory.models import Memory
-from elion.core.memory.postgres_client import create_postgres_connection
+from elion.core.memory.postgres_client import create_memory_backend_connection
+from elion.core.memory.postgres_context import set_memory_backend_context
 from elion.core.memory.sources import MemorySource
 from elion.core.memory.versions import MemoryVersion
 
@@ -16,16 +17,13 @@ class MemoryRepository:
         connection_factory: Callable[[], Connection] | None = None,
     ):
         self.connection_factory = (
-            connection_factory or create_postgres_connection
+            connection_factory or create_memory_backend_connection
         )
 
     @staticmethod
     def _set_user_context(connection: Connection, owner_id) -> None:
         """Define o proprietário da operação na transação atual."""
-        connection.execute(
-            "SELECT set_config('app.current_user_id', %s, true)",
-            (str(owner_id),),
-        )
+        set_memory_backend_context(connection, owner_id)
 
     def save_memory(
         self,

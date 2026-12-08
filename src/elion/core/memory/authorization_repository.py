@@ -5,7 +5,8 @@ from psycopg import Connection
 
 from elion.core.memory.authorizations import MemoryAuthorization
 from elion.core.memory.enums import AuthorizationOperation, AuthorizationStatus
-from elion.core.memory.postgres_client import create_postgres_connection
+from elion.core.memory.postgres_client import create_memory_backend_connection
+from elion.core.memory.postgres_context import set_memory_backend_context
 
 
 class MemoryAuthorizationRepository:
@@ -14,7 +15,7 @@ class MemoryAuthorizationRepository:
         connection_factory: Callable[[], Connection] | None = None,
     ) -> None:
         self.connection_factory = (
-            connection_factory or create_postgres_connection
+            connection_factory or create_memory_backend_connection
         )
 
     @staticmethod
@@ -22,11 +23,7 @@ class MemoryAuthorizationRepository:
         connection: Connection,
         owner_id: UUID,
     ) -> None:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT set_config('app.current_user_id', %s, true)",
-                (str(owner_id),),
-            )
+        set_memory_backend_context(connection, owner_id)
 
     @staticmethod
     def _from_row(row: tuple) -> MemoryAuthorization:
