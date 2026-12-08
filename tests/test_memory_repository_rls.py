@@ -11,14 +11,19 @@ from elion.core.memory.enums import (
     SensitivityLevel,
 )
 from elion.core.memory.models import Memory
+from elion.core.memory.postgres_client import create_memory_backend_connection
+from elion.core.memory.postgres_context import set_memory_backend_context
 from elion.core.memory.repository import MemoryRepository
 from elion.core.memory.versions import MemoryVersion
 
 
 def test_backend_rls_isolates_memory_owners():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_a, owner_b = uuid4(), uuid4()
     memory_a, memory_b = uuid4(), uuid4()
@@ -42,19 +47,9 @@ def test_backend_rls_isolates_memory_owners():
         )
         return memory, version
 
-    def backend_connection_factory():
-        connection = psycopg.connect(database_url)
-        connection.execute("SET ROLE elion_backend")
-        return connection
+    backend_repository = MemoryRepository()
 
-    admin_repository = MemoryRepository(
-        connection_factory=lambda: psycopg.connect(database_url)
-    )
-    backend_repository = MemoryRepository(
-        connection_factory=backend_connection_factory
-    )
-
-    with psycopg.connect(database_url) as connection:
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s), (%s)",
             (owner_a, owner_b),
@@ -68,8 +63,8 @@ def test_backend_rls_isolates_memory_owners():
             owner_b, memory_b, version_b, "Memória privada B"
         )
 
-        admin_repository.save_memory(*data_a)
-        admin_repository.save_memory(*data_b)
+        backend_repository.save_memory(*data_a)
+        backend_repository.save_memory(*data_b)
 
         loaded_a = backend_repository.get_memory(memory_a, owner_a)
         assert loaded_a is not None
@@ -78,12 +73,8 @@ def test_backend_rls_isolates_memory_owners():
         assert backend_repository.get_memory(memory_b, owner_a) is None
         assert backend_repository.get_memory(memory_b, owner_b) is not None
 
-        with psycopg.connect(database_url) as connection:
-            connection.execute("SET ROLE elion_backend")
-            connection.execute(
-                "SELECT set_config('app.current_user_id', %s, true)",
-                (str(owner_a),),
-            )
+        with create_memory_backend_connection() as connection:
+            set_memory_backend_context(connection, owner_a)
 
             visible = connection.execute(
                 "SELECT memory_id FROM elion.memories WHERE memory_id = %s",
@@ -92,18 +83,16 @@ def test_backend_rls_isolates_memory_owners():
             assert visible == []
 
         with pytest.raises(InsufficientPrivilege):
-            with backend_connection_factory() as connection:
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, owner_a)
                 connection.execute(
                     "DELETE FROM elion.memories WHERE memory_id = %s",
                     (memory_a,),
                 )
 
         with pytest.raises(InsufficientPrivilege):
-            with backend_connection_factory() as connection:
-                connection.execute(
-                    "SELECT set_config('app.current_user_id', %s, true)",
-                    (str(owner_a),),
-                )
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, owner_a)
                 connection.execute(
                     "UPDATE elion.memories SET owner_id = %s "
                     "WHERE memory_id = %s",
@@ -111,7 +100,7 @@ def test_backend_rls_isolates_memory_owners():
                 )
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_version_sources "
                 "WHERE owner_id IN (%s, %s)",

@@ -17,9 +17,12 @@ from elion.core.memory.versions import MemoryVersion
 
 
 def test_save_memory_in_real_postgres():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     memory_id = uuid4()
@@ -51,16 +54,14 @@ def test_save_memory_in_real_postgres():
         source_id=source_id,
     )
 
-    with psycopg.connect(database_url) as connection:
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
             (owner_id,),
         )
 
     try:
-        repository = MemoryRepository(
-            connection_factory=lambda: psycopg.connect(database_url)
-        )
+        repository = MemoryRepository()
         repository.save_memory(memory, version, [source])
 
         loaded = repository.get_memory(memory_id, owner_id)
@@ -76,7 +77,7 @@ def test_save_memory_in_real_postgres():
 
         assert repository.get_memory(memory_id, uuid4()) is None
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             result = connection.execute(
                 """
                 SELECT m.category, v.content, s.source_type
@@ -101,7 +102,7 @@ def test_save_memory_in_real_postgres():
         )
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
                 (memory_id,),
@@ -125,9 +126,12 @@ def test_save_memory_in_real_postgres():
 
 
 def test_add_version_reuses_existing_source_in_real_postgres():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     memory_id = uuid4()
@@ -170,16 +174,14 @@ def test_add_version_reuses_existing_source_in_real_postgres():
         source_id=source_id,
     )
 
-    with psycopg.connect(database_url) as connection:
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
             (owner_id,),
         )
 
     try:
-        repository = MemoryRepository(
-            connection_factory=lambda: psycopg.connect(database_url)
-        )
+        repository = MemoryRepository()
 
         repository.save_memory(memory, version_1, [source])
         repository.add_version(
@@ -204,7 +206,7 @@ def test_add_version_reuses_existing_source_in_real_postgres():
         assert len(loaded_sources) == 1
         assert loaded_sources[0].source_id == source_id
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             source_count = connection.execute(
                 """
                 SELECT COUNT(*)
@@ -227,7 +229,7 @@ def test_add_version_reuses_existing_source_in_real_postgres():
         assert association_count == 2
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
                 (memory_id,),
@@ -251,9 +253,12 @@ def test_add_version_reuses_existing_source_in_real_postgres():
 
 
 def test_add_version_rejects_existing_source_with_different_data():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     memory_id = uuid4()
@@ -303,16 +308,14 @@ def test_add_version_rejects_existing_source_with_different_data():
         source_id=source_id,
     )
 
-    with psycopg.connect(database_url) as connection:
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
             (owner_id,),
         )
 
     try:
-        repository = MemoryRepository(
-            connection_factory=lambda: psycopg.connect(database_url)
-        )
+        repository = MemoryRepository()
 
         repository.save_memory(memory, version_1, [original_source])
 
@@ -338,7 +341,7 @@ def test_add_version_rejects_existing_source_with_different_data():
             "integration-test-original"
         )
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             version_count = connection.execute(
                 """
                 SELECT COUNT(*)
@@ -351,7 +354,7 @@ def test_add_version_rejects_existing_source_with_different_data():
         assert version_count == 1
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
                 (memory_id,),
@@ -375,9 +378,12 @@ def test_add_version_rejects_existing_source_with_different_data():
 
 
 def test_add_version_rejects_memory_from_another_owner():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     other_owner_id = uuid4()
@@ -411,7 +417,7 @@ def test_add_version_rejects_memory_from_another_owner():
         previous_version_id=version_1_id,
     )
 
-    with psycopg.connect(database_url) as connection:
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
             (owner_id,),
@@ -422,9 +428,7 @@ def test_add_version_rejects_memory_from_another_owner():
         )
 
     try:
-        repository = MemoryRepository(
-            connection_factory=lambda: psycopg.connect(database_url)
-        )
+        repository = MemoryRepository()
 
         repository.save_memory(memory, version_1)
 
@@ -444,7 +448,7 @@ def test_add_version_rejects_memory_from_another_owner():
         assert loaded_version.version_id == version_1_id
         assert loaded_version.content == "Conteúdo privado do usuário A."
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             version_count = connection.execute(
                 """
                 SELECT COUNT(*)
@@ -457,7 +461,7 @@ def test_add_version_rejects_memory_from_another_owner():
         assert version_count == 1
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_versions WHERE memory_id = %s",
                 (memory_id,),
@@ -477,9 +481,12 @@ def test_add_version_rejects_memory_from_another_owner():
 
 
 def test_save_memory_rolls_back_when_source_insert_fails():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     existing_owner_id = uuid4()
@@ -512,7 +519,7 @@ def test_save_memory_rolls_back_when_source_insert_fails():
         source_id=source_id,
     )
 
-    with psycopg.connect(database_url) as connection:
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
             (owner_id,),
@@ -536,14 +543,12 @@ def test_save_memory_rolls_back_when_source_insert_fails():
         )
 
     try:
-        repository = MemoryRepository(
-            connection_factory=lambda: psycopg.connect(database_url)
-        )
+        repository = MemoryRepository()
 
         with pytest.raises(psycopg.errors.UniqueViolation):
             repository.save_memory(memory, version, [source])
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             memory_count = connection.execute(
                 "SELECT COUNT(*) FROM elion.memories WHERE memory_id = %s",
                 (memory_id,),
@@ -577,7 +582,7 @@ def test_save_memory_rolls_back_when_source_insert_fails():
         )
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_sources WHERE source_id = %s",
                 (source_id,),
@@ -593,9 +598,12 @@ def test_save_memory_rolls_back_when_source_insert_fails():
 
 
 def test_add_version_rolls_back_when_source_association_fails():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     memory_id = uuid4()
@@ -650,11 +658,13 @@ def test_add_version_rolls_back_when_source_association_fails():
         source_id=source_2_id,
     )
 
-    repository = MemoryRepository(
-        connection_factory=lambda: psycopg.connect(database_url)
-    )
+    suffix = uuid4().hex
+    function_name = f"fail_memory_source_insert_{suffix}"
+    trigger_name = f"fail_memory_source_insert_trigger_{suffix}"
 
-    with psycopg.connect(database_url) as connection:
+    repository = MemoryRepository()
+
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
             (owner_id,),
@@ -663,10 +673,10 @@ def test_add_version_rolls_back_when_source_association_fails():
     try:
         repository.save_memory(memory, version_1, [source_1])
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
-                """
-                CREATE FUNCTION elion.fail_memory_source_insert()
+                f"""
+                CREATE FUNCTION elion.{function_name}()
                 RETURNS trigger
                 LANGUAGE plpgsql
                 AS $$
@@ -678,11 +688,11 @@ def test_add_version_rolls_back_when_source_association_fails():
             )
 
             connection.execute(
-                """
-                CREATE TRIGGER fail_memory_source_insert_trigger
+                f"""
+                CREATE TRIGGER {trigger_name}
                 BEFORE INSERT ON elion.memory_version_sources
                 FOR EACH ROW
-                EXECUTE FUNCTION elion.fail_memory_source_insert()
+                EXECUTE FUNCTION elion.{function_name}()
                 """
             )
 
@@ -708,7 +718,7 @@ def test_add_version_rolls_back_when_source_association_fails():
         assert len(loaded_sources) == 1
         assert loaded_sources[0].source_id == source_1_id
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             version_count = connection.execute(
                 "SELECT COUNT(*) FROM elion.memory_versions WHERE version_id = %s",
                 (version_2_id,),
@@ -723,12 +733,12 @@ def test_add_version_rolls_back_when_source_association_fails():
         assert source_count == 0
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
-                "DROP TRIGGER IF EXISTS fail_memory_source_insert_trigger ON elion.memory_version_sources"
+                f"DROP TRIGGER IF EXISTS {trigger_name} ON elion.memory_version_sources"
             )
             connection.execute(
-                "DROP FUNCTION IF EXISTS elion.fail_memory_source_insert()"
+                f"DROP FUNCTION IF EXISTS elion.{function_name}()"
             )
             connection.execute(
                 "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
@@ -753,9 +763,12 @@ def test_add_version_rolls_back_when_source_association_fails():
 
 
 def test_add_version_rolls_back_when_current_version_update_fails():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     memory_id = uuid4()
@@ -806,11 +819,13 @@ def test_add_version_rolls_back_when_current_version_update_fails():
         source_id=source_2_id,
     )
 
-    repository = MemoryRepository(
-        connection_factory=lambda: psycopg.connect(database_url)
-    )
+    suffix = uuid4().hex
+    function_name = f"fail_memory_current_version_update_{suffix}"
+    trigger_name = f"fail_memory_current_version_update_trigger_{suffix}"
 
-    with psycopg.connect(database_url) as connection:
+    repository = MemoryRepository()
+
+    with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
             (owner_id,),
@@ -819,10 +834,10 @@ def test_add_version_rolls_back_when_current_version_update_fails():
     try:
         repository.save_memory(memory, version_1, [source_1])
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
-                """
-                CREATE FUNCTION elion.fail_memory_current_version_update()
+                f"""
+                CREATE FUNCTION elion.{function_name}()
                 RETURNS trigger
                 LANGUAGE plpgsql
                 AS $$
@@ -834,11 +849,11 @@ def test_add_version_rolls_back_when_current_version_update_fails():
             )
 
             connection.execute(
-                """
-                CREATE TRIGGER fail_memory_current_version_update_trigger
+                f"""
+                CREATE TRIGGER {trigger_name}
                 BEFORE UPDATE ON elion.memories
                 FOR EACH ROW
-                EXECUTE FUNCTION elion.fail_memory_current_version_update()
+                EXECUTE FUNCTION elion.{function_name}()
                 """
             )
 
@@ -864,7 +879,7 @@ def test_add_version_rolls_back_when_current_version_update_fails():
         assert len(loaded_sources) == 1
         assert loaded_sources[0].source_id == source_1_id
 
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             version_count = connection.execute(
                 "SELECT COUNT(*) FROM elion.memory_versions WHERE version_id = %s",
                 (version_2_id,),
@@ -879,12 +894,12 @@ def test_add_version_rolls_back_when_current_version_update_fails():
         assert source_count == 0
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
-                "DROP TRIGGER IF EXISTS fail_memory_current_version_update_trigger ON elion.memories"
+                f"DROP TRIGGER IF EXISTS {trigger_name} ON elion.memories"
             )
             connection.execute(
-                "DROP FUNCTION IF EXISTS elion.fail_memory_current_version_update()"
+                f"DROP FUNCTION IF EXISTS elion.{function_name}()"
             )
             connection.execute(
                 "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
@@ -909,9 +924,12 @@ def test_add_version_rolls_back_when_current_version_update_fails():
 
 
 def test_get_memory_versions_in_real_postgres():
-    database_url = os.getenv("ELION_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("ELION_TEST_DATABASE_URL não configurada.")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     owner_id = uuid4()
     other_owner_id = uuid4()
@@ -963,12 +981,10 @@ def test_get_memory_versions_in_real_postgres():
         source_id=source_2_id,
     )
 
-    repository = MemoryRepository(
-        connection_factory=lambda: psycopg.connect(database_url)
-    )
+    repository = MemoryRepository()
 
     try:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
                 (owner_id,),
@@ -1005,7 +1021,7 @@ def test_get_memory_versions_in_real_postgres():
         ) == ()
 
     finally:
-        with psycopg.connect(database_url) as connection:
+        with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
                 (memory_id,),

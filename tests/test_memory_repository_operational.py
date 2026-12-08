@@ -15,15 +15,16 @@ from elion.core.memory.models import Memory
 from elion.core.memory.repository import MemoryRepository
 from elion.core.memory.sources import MemorySource
 from elion.core.memory.versions import MemoryVersion
-from elion.core.memory.postgres_client import create_postgres_connection
+from elion.core.memory.postgres_client import create_memory_backend_connection
+from elion.core.memory.postgres_context import set_memory_backend_context
 
 
 def test_memory_repository_operational_role_and_tls():
-    backend_url = os.getenv("ELION_BACKEND_DATABASE_URL")
+    backend_url = os.getenv("ELION_MEMORY_DATABASE_URL")
     admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
 
     if not backend_url:
-        pytest.skip("ELION_BACKEND_DATABASE_URL não configurada.")
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
 
     if not admin_url:
         pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
@@ -41,8 +42,8 @@ def test_memory_repository_operational_role_and_tls():
         admin_target.path,
     ), "As conexões precisam apontar para o mesmo banco."
 
-    assert backend_target.username == "elion_app_login_probe"
-    assert admin_target.username == "elion_admin"
+    assert backend_target.username == "elion_memory_login"
+    assert admin_target.username == "elion_test_admin"
 
     owner_id = uuid4()
     other_owner_id = uuid4()
@@ -102,10 +103,10 @@ def test_memory_repository_operational_role_and_tls():
         prepared = True
 
         # Confirma identidade e TLS usando o cliente do ELION.
-        with create_postgres_connection() as connection:
+        with create_memory_backend_connection() as connection:
             assert connection.execute(
                 "SELECT current_user"
-            ).fetchone()[0] == "elion_app_login_probe"
+            ).fetchone()[0] == "elion_memory_login"
 
             assert connection.execute(
                 """
@@ -121,7 +122,8 @@ def test_memory_repository_operational_role_and_tls():
         repository.save_memory(memory, version_1, [source])
 
         # Testa RLS depois que a memória realmente existe.
-        with create_postgres_connection() as connection:
+        with create_memory_backend_connection() as connection:
+            set_memory_backend_context(connection, other_owner_id)
             visible = connection.execute(
                 """
                 SELECT COUNT(*)
