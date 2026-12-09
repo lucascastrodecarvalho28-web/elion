@@ -1,8 +1,8 @@
 # Estado Atual do ELION
 
-**Versão:** 0.8
-**Data:** 08/12/2026
-**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados operacionalmente em laboratórios PostgreSQL locais; conexão real com Telegram pendente.
+**Versão:** 0.9
+**Data:** 09/12/2026
+**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados em laboratórios PostgreSQL locais; testes de rollback e limpeza do contexto transacional aprovados; conexão real com Telegram pendente.
 
 ## 1. Situação geral
 
@@ -111,7 +111,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Separação entre operações administrativas de teste e operações executadas pelo repositório.
 - Contexto operacional configurado por `SET LOCAL ROLE` e `app.current_user_id`.
 - Isolamento entre proprietários, bloqueio de DELETE e bloqueio de transferência de propriedade validados.
-- 10 testes específicos de integração e operação aprovados.
+- 10 testes específicos de integração e operação aprovados em 08/12/2026.
 - Suíte completa: 718 testes aprovados e 1 ignorado.
 - Validação realizada em laboratório local; não representa validação no Supabase remoto nem auditoria completa de segurança em produção.
 
@@ -133,9 +133,12 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
-- 718 testes aprovados e 1 ignorado na suíte completa em 08/12/2026.
-- 10 testes específicos de integração e operação PostgreSQL aprovados.
+- 720 testes aprovados e 1 ignorado na suíte completa em 09/12/2026.
+- 10 testes de integração do MemoryRepository e 1 teste operacional do MemoryRepository aprovados nesta rodada.
 - Teste operacional do MemoryRepository aprovado com a conexão dedicada, login `elion_memory_login`, contexto por transação e TLS.
+- Teste de rollback de `save_memory()` quando a associação entre versão e fonte falha, confirmando a reversão de memória, versão, fonte e associação.
+- Teste de rollback na mesma conexão física, confirmando a restauração de `current_user` e a ausência de vazamento de `app.current_user_id` após a falha.
+- O teste operacional do Identity Resolver foi ignorado nesta execução porque `ELION_BACKEND_DATABASE_URL` não estava configurada; sua validação operacional anterior permanece registrada separadamente.
 - Teste operacional do Identity Resolver aprovado, utilizando o banco isolado com as cinco migrações de segurança.
 - Testes de núcleo, memória, provedores, Telegram e inicialização.
 - Testes de persistência, versionamento, fontes e rollback.
@@ -143,6 +146,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Verificação de limpeza do banco de integração após os testes.
 - Verificação de ausência de triggers temporários.
 - `git diff --check` executado sem erros.
+- Dois novos testes de integração para rollback e limpeza do contexto transacional.
+- Commit local `782b282`; alterações registradas sem push.
 
 ## 3. Arquivos relevantes
 - main.py
@@ -215,9 +220,9 @@ As APIs reais ainda dependem de configuração e validação externa.
 
 ## 7. Qualidade e validação
 
-**Última execução completa:** 718 testes aprovados e 1 ignorado em 08/12/2026, em 5,19 segundos.
+**Última execução completa:** 720 testes aprovados e 1 ignorado em 09/12/2026, em 8,56 segundos. O teste ignorado foi o teste operacional do Identity Resolver, devido à ausência de `ELION_BACKEND_DATABASE_URL`.
 
-**Testes específicos de integração e operação PostgreSQL:** 10 aprovados em 08/12/2026.
+**Testes específicos do MemoryRepository:** 10 testes de integração e 1 teste operacional aprovados em 09/12/2026.
 
 **Ambientes recentes de validação:** `elion_memory_test` para o Memory Repository e `elion_identity_resolver_replay` e `elion_audit` para validações anteriores do Identity Resolver, em PostgreSQL local.
 
@@ -235,6 +240,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 **Histórico anterior:** 693 testes aprovados em 03/12/2026.
 
 **Commit da implementação do histórico de versões:** cc7e102.
+
+**Commit dos testes de rollback e limpeza do contexto transacional:** 782b282.
 
 Os testes automatizados não substituem validações de serviços externos, auditorias de segurança ou testes operacionais com as credenciais definitivas da aplicação.
 
