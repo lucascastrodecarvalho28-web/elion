@@ -1042,3 +1042,349 @@ def test_get_memory_versions_in_real_postgres():
                 "DELETE FROM elion.elion_users WHERE user_id IN (%s, %s)",
                 (owner_id, other_owner_id),
             )
+
+
+def test_save_memory_rolls_back_when_source_association_fails():
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
+
+    owner_id = uuid4()
+    memory_id = uuid4()
+    version_id = uuid4()
+    source_id = uuid4()
+
+    suffix = uuid4().hex
+    function_name = f"fail_save_memory_source_{suffix}"
+    trigger_name = f"fail_save_memory_source_trigger_{suffix}"
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_id,
+        memory_id=memory_id,
+    )
+
+    version = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_id,
+        version_number=1,
+        content="Conteúdo que deve sofrer rollback.",
+        confidence=0.95,
+        source_ids=(source_id,),
+    )
+
+    source = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-test-save-memory-association",
+        source_id=source_id,
+    )
+
+    prepared = False
+    trigger_installed = False
+
+    try:
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+                (owner_id,),
+            )
+
+        prepared = True
+
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                f"""
+                CREATE FUNCTION elion.{function_name}()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    RAISE EXCEPTION
+                        'Falha simulada na associação de save_memory';
+                END;
+                $$
+                """
+            )
+
+            connection.execute(
+                f"""
+                CREATE TRIGGER {trigger_name}
+                BEFORE INSERT ON elion.memory_version_sources
+                FOR EACH ROW
+                EXECUTE FUNCTION elion.{function_name}()
+                """
+            )
+
+        trigger_installed = True
+
+        repository = MemoryRepository()
+
+        with pytest.raises(
+            psycopg.errors.RaiseException,
+            match="Falha simulada na associação de save_memory",
+        ):
+            repository.save_memory(memory, version, [source])
+
+        with psycopg.connect(admin_url) as connection:
+            memory_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memories WHERE memory_id = %s",
+                (memory_id,),
+            ).fetchone()[0]
+
+            version_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_versions WHERE version_id = %s",
+                (version_id,),
+            ).fetchone()[0]
+
+            source_count = connection.execute(
+                "SELECT COUNT(*) FROM elion.memory_sources WHERE source_id = %s",
+                (source_id,),
+            ).fetchone()[0]
+
+            association_count = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM elion.memory_version_sources
+                WHERE memory_id = %s
+                """,
+                (memory_id,),
+            ).fetchone()[0]
+
+        assert memory_count == 0
+        assert version_count == 0
+        assert source_count == 0
+        assert association_count == 0
+
+    finally:
+        with psycopg.connect(admin_url) as connection:
+            if trigger_installed:
+                connection.execute(
+                    f"""
+                    DROP TRIGGER IF EXISTS {trigger_name}
+                    ON elion.memory_version_sources
+                    """
+                )
+                connection.execute(
+                    f"DROP FUNCTION IF EXISTS elion.{function_name}()"
+                )
+
+            if prepared:
+                connection.execute(
+                    "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
+                    (memory_id,),
+                )
+                connection.execute(
+                    "DELETE FROM elion.memory_sources WHERE source_id = %s",
+                    (source_id,),
+                )
+                connection.execute(
+                    "DELETE FROM elion.memory_versions WHERE version_id = %s",
+                    (version_id,),
+                )
+                connection.execute(
+                    "DELETE FROM elion.memories WHERE memory_id = %s",
+                    (memory_id,),
+                )
+                connection.execute(
+                    "DELETE FROM elion.elion_users WHERE user_id = %s",
+                    (owner_id,),
+                )
+
+
+def test_save_memory_rollback_clears_transaction_context_on_same_connection():
+    from contextlib import contextmanager
+
+    backend_url = os.getenv("ELION_MEMORY_DATABASE_URL")
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+
+    if not backend_url:
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
+
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    owner_id = uuid4()
+    memory_id = uuid4()
+    version_id = uuid4()
+    source_id = uuid4()
+
+    suffix = uuid4().hex
+    function_name = f"check_save_context_{suffix}"
+    trigger_name = f"check_save_context_trigger_{suffix}"
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_id,
+        memory_id=memory_id,
+    )
+
+    version = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_id,
+        version_number=1,
+        content="Contexto transacional de teste.",
+        confidence=0.95,
+        source_ids=(source_id,),
+    )
+
+    source = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-test-context-cleanup",
+        source_id=source_id,
+    )
+
+    prepared = False
+    function_created = False
+    trigger_created = False
+    backend_connection = None
+
+    try:
+        with psycopg.connect(admin_url) as admin:
+            admin.execute(
+                "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+                (owner_id,),
+            )
+
+        prepared = True
+
+        with psycopg.connect(admin_url) as admin:
+            admin.execute(
+                f"""
+                CREATE FUNCTION elion.{function_name}()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    IF current_user <> 'elion_backend'
+                       OR current_setting(
+                           'app.current_user_id', true
+                       ) IS DISTINCT FROM '{owner_id}'
+                    THEN
+                        RAISE EXCEPTION
+                            'Contexto transacional incorreto';
+                    END IF;
+
+                    RAISE EXCEPTION
+                        'Falha simulada para testar limpeza do contexto';
+                END;
+                $$
+                """
+            )
+            function_created = True
+
+            admin.execute(
+                f"""
+                CREATE TRIGGER {trigger_name}
+                BEFORE INSERT ON elion.memory_version_sources
+                FOR EACH ROW
+                EXECUTE FUNCTION elion.{function_name}()
+                """
+            )
+            trigger_created = True
+
+        backend_connection = psycopg.connect(
+            backend_url,
+            connect_timeout=10,
+            sslmode="require",
+        )
+
+        with backend_connection.transaction():
+            initial_context = backend_connection.execute(
+                """
+                SELECT
+                    session_user,
+                    current_user,
+                    current_setting('app.current_user_id', true)
+                """
+            ).fetchone()
+
+        @contextmanager
+        def keep_connection_open():
+            try:
+                yield backend_connection
+            except BaseException:
+                backend_connection.rollback()
+                raise
+            else:
+                backend_connection.commit()
+
+        repository = MemoryRepository(
+            connection_factory=keep_connection_open
+        )
+
+        with pytest.raises(
+            psycopg.errors.RaiseException,
+            match="Falha simulada para testar limpeza do contexto",
+        ):
+            repository.save_memory(memory, version, [source])
+
+        assert not backend_connection.closed
+
+        with backend_connection.transaction():
+            final_context = backend_connection.execute(
+                """
+                SELECT
+                    session_user,
+                    current_user,
+                    current_setting('app.current_user_id', true)
+                """
+            ).fetchone()
+
+        assert initial_context[0] == "elion_memory_login"
+        assert initial_context[1] == "elion_memory_login"
+
+        assert final_context[0] == initial_context[0]
+        assert final_context[1] == initial_context[1]
+        assert final_context[2] in (None, "")
+        assert final_context[2] != str(owner_id)
+
+    finally:
+        if backend_connection is not None:
+            backend_connection.close()
+
+        with psycopg.connect(admin_url) as admin:
+            if trigger_created:
+                admin.execute(
+                    f"""
+                    DROP TRIGGER IF EXISTS {trigger_name}
+                    ON elion.memory_version_sources
+                    """
+                )
+
+            if function_created:
+                admin.execute(
+                    f"DROP FUNCTION IF EXISTS elion.{function_name}()"
+                )
+
+            if prepared:
+                admin.execute(
+                    "DELETE FROM elion.memory_version_sources WHERE memory_id = %s",
+                    (memory_id,),
+                )
+                admin.execute(
+                    "DELETE FROM elion.memory_sources WHERE source_id = %s",
+                    (source_id,),
+                )
+                admin.execute(
+                    "DELETE FROM elion.memory_versions WHERE version_id = %s",
+                    (version_id,),
+                )
+                admin.execute(
+                    "DELETE FROM elion.memories WHERE memory_id = %s",
+                    (memory_id,),
+                )
+                admin.execute(
+                    "DELETE FROM elion.elion_users WHERE user_id = %s",
+                    (owner_id,),
+                )
