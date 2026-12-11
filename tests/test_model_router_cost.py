@@ -160,3 +160,28 @@ def test_router_rejeita_estimativa_de_uso_invalida():
             required_capabilities=["vision"],
             estimated_usage="inválido",
         )
+
+
+@pytest.mark.parametrize(
+    "required_capabilities",
+    ["vision", ("vision",)],
+)
+def test_router_rejeita_capacidades_que_nao_sao_lista(required_capabilities):
+    provider = CostTestProvider(
+        "provider",
+        ProviderCapabilities(vision=True),
+    )
+
+    pricing = PricingRegistry()
+    pricing.register(
+        provider.provider_id,
+        ProviderPricing(1.0, 1.0),
+    )
+
+    router = create_router([provider], pricing)
+
+    with pytest.raises(TypeError, match="precisa ser uma lista"):
+        router.select_by_cost(
+            required_capabilities=required_capabilities,
+            estimated_usage=TokenUsage(1000, 1000),
+        )
