@@ -53,6 +53,10 @@ class ElionAssistant:
             if context_assembly is not None
             else ContextAssembly()
         )
+        self.last_provider_id = None
+        self.last_execution_metadata = None
+        self.last_task_interpretation = None
+
     def process_message(
         self,
         message: str,
@@ -60,6 +64,10 @@ class ElionAssistant:
         user_id: str = "local-user",
         session_id: str | None = None,
     ) -> str:
+        self.last_provider_id = None
+        self.last_execution_metadata = None
+        self.last_task_interpretation = None
+
         if not isinstance(message, str):
             return "Erro: a mensagem precisa ser um texto."
 
@@ -74,9 +82,6 @@ class ElionAssistant:
         if not isinstance(user_id, str) or not user_id.strip():
             return "Erro: identificador do usuário inválido."
 
-        self.last_provider_id = None
-        self.last_execution_metadata = None
-
         try:
             session = (
                 self.session_manager.get_or_create_main_session(user_id)
@@ -85,8 +90,6 @@ class ElionAssistant:
             )
         except (ValueError, LookupError):
             return "Não foi possível acessar esta sessão de conversa."
-
-        self.last_task_interpretation = None
 
         if self.provider is None and self.model_router is None:
             return f"Recebi sua mensagem: {message}"

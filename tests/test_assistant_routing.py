@@ -148,6 +148,66 @@ def test_assistant_limpa_interpretacao_anterior_sem_roteador():
     assert assistant.last_task_interpretation is None
 
 
+def make_assistant_com_campos_last_preenchidos():
+    provider = TrackingMockProvider()
+    assistant = ElionAssistant(model_router=RecordingRouter(provider))
+
+    assistant.process_message("Olá, ELION!")
+
+    return assistant, provider
+
+
+def test_assistant_recem_criado_tem_campos_last_none():
+    assistant = ElionAssistant()
+
+    assert assistant.last_provider_id is None
+    assert assistant.last_execution_metadata is None
+    assert assistant.last_task_interpretation is None
+
+
+def test_mensagem_valida_preenche_todos_os_campos_last():
+    assistant, provider = make_assistant_com_campos_last_preenchidos()
+
+    assert assistant.last_provider_id == provider.provider_id
+    assert assistant.last_execution_metadata is not None
+    assert assistant.last_execution_metadata.provider_id == provider.provider_id
+    assert assistant.last_execution_metadata.status == "success"
+    assert assistant.last_task_interpretation is not None
+
+
+@pytest.mark.parametrize(
+    "message,user_id,expected",
+    [
+        (123, "local-user", "Erro: a mensagem precisa ser um texto."),
+        ("   ", "local-user", "Por favor, envie uma mensagem."),
+        (
+            "A" * 4001,
+            "local-user",
+            "Sua mensagem ultrapassou o limite de 4.000 caracteres.",
+        ),
+        ("Olá", "", "Erro: identificador do usuário inválido."),
+        ("Olá", "   ", "Erro: identificador do usuário inválido."),
+    ],
+)
+def test_mensagem_invalida_apos_valida_limpa_campos_last(
+    message,
+    user_id,
+    expected,
+):
+    assistant, provider = make_assistant_com_campos_last_preenchidos()
+
+    assert assistant.last_provider_id == provider.provider_id
+    assert assistant.last_execution_metadata is not None
+    assert assistant.last_task_interpretation is not None
+
+    resposta = assistant.process_message(message, user_id=user_id)
+
+    assert resposta == expected
+    assert assistant.last_provider_id is None
+    assert assistant.last_execution_metadata is None
+    assert assistant.last_task_interpretation is None
+
+
 def test_assistant_registra_provider_que_responde_apos_fallback():
     from unittest.mock import MagicMock
 
