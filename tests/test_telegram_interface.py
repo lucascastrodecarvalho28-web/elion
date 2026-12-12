@@ -67,6 +67,56 @@ def test_split_message_limite_invalido():
         split_message("Texto", limit=0)
 
 
+def test_split_message_curta_nao_corta():
+    assert split_message("Olá, ELION!") == ["Olá, ELION!"]
+
+
+def test_split_message_exatamente_no_limite():
+    message = "A" * 4096
+
+    assert split_message(message) == [message]
+    assert split_message("A" * 10, limit=10) == ["A" * 10]
+
+
+def test_split_message_prefere_espaco_antes_do_limite():
+    parts = split_message("hello world again", limit=10)
+
+    assert parts == ["hello", "world", "again"]
+
+
+def test_split_message_prefere_quebra_de_linha_antes_do_limite():
+    parts = split_message("hello\nworld again", limit=10)
+
+    assert parts == ["hello", "world", "again"]
+
+
+def test_split_message_longa_com_espacos_nao_corta_palavras():
+    text = "palavra " * 1000
+
+    parts = split_message(text)
+
+    assert len(parts) > 1
+    assert all(0 < len(part) <= 4096 for part in parts)
+    assert [word for part in parts for word in part.split()] == text.split()
+
+
+def test_split_message_longa_sem_espacos_corta_no_limite():
+    parts = split_message("A" * 25, limit=10)
+
+    assert parts == ["A" * 10, "A" * 10, "A" * 5]
+    assert "".join(parts) == "A" * 25
+
+
+def test_split_message_espaco_no_inicio_nao_gera_pedaco_vazio():
+    message = " abcdefghijklmnop"
+
+    parts = split_message(message, limit=10)
+
+    assert parts == [" abcdefghi", "jklmnop"]
+    assert all(parts)
+    assert "".join(parts) == message
+
+
 def test_interface_rejeita_lista_vazia():
     with pytest.raises(ValueError):
         TelegramInterface(ElionAssistant(), frozenset())
