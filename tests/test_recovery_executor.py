@@ -39,6 +39,24 @@ def conversation():
     return [{"role": "user", "content": "Olá, ELION!"}]
 
 
+@pytest.mark.parametrize(
+    "provider_id",
+    ["", "   ", "\t\n", None, 123],
+)
+def test_executor_rejeita_provider_id_invalido(
+    policy,
+    conversation,
+    provider_id,
+):
+    provider = FakeProvider(provider_id, ["Resposta"])
+    executor = RecoveryExecutor(policy=policy)
+
+    with pytest.raises(ValueError, match="provider_id válido"):
+        executor.execute(providers=[provider], conversation=conversation)
+
+    assert provider.calls == 0
+
+
 def test_executor_usa_provider_prioritario(policy, conversation):
     primary = FakeProvider("primary:model", ["Resposta principal"])
     fallback = FakeProvider("fallback:model", ["Resposta alternativa"])

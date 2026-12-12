@@ -51,7 +51,7 @@ class RecoveryExecutor:
         for provider in providers:
             provider_id = getattr(provider, "provider_id", None)
 
-            if not isinstance(provider_id, str) or not provider_id:
+            if not isinstance(provider_id, str) or not provider_id.strip():
                 raise ValueError("Provider precisa possuir um provider_id válido.")
 
             breaker = self._get_circuit_breaker(provider_id)
