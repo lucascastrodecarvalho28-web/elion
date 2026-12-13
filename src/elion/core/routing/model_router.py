@@ -265,7 +265,7 @@ class ModelRouter:
                     continue
 
             if not all(
-                getattr(provider.capabilities, capability, False)
+                getattr(provider.capabilities, capability, False) is True
                 for capability in required_capabilities
             ):
                 continue

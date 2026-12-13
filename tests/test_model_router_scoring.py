@@ -14,10 +14,14 @@ from elion.core.routing.scoring import ScoringWeights
 
 
 class ScoringTestProvider(MockAIProvider):
-    def __init__(self, name):
+    def __init__(self, name, capabilities=None):
         self.provider_name = name
         self.model_name = "test-model"
-        self._capabilities = ProviderCapabilities(vision=True)
+        self._capabilities = (
+            capabilities
+            if capabilities is not None
+            else ProviderCapabilities(vision=True)
+        )
 
     @property
     def capabilities(self):
@@ -106,4 +110,109 @@ def test_router_rejeita_pesos_invalidos():
             required_capabilities=["vision"],
             estimated_usage=TokenUsage(1000, 1000),
             weights=ScoringWeights(cost=0.0, latency=0.0),
+        )
+
+
+def _completar_metricas(provider, pricing, latency, preco=1.0, latencia=100.0):
+    pricing.register(
+        provider.provider_id,
+        ProviderPricing(preco, preco),
+    )
+    latency.record(provider.provider_id, latencia)
+
+
+def test_router_seleciona_provider_com_capacidade_true():
+    provider = ScoringTestProvider("provider")
+    router, pricing, latency = create_router([provider])
+    _completar_metricas(provider, pricing, latency)
+
+    selected = router.select_by_score(
+        required_capabilities=["vision"],
+        estimated_usage=TokenUsage(1000, 1000),
+        weights=ScoringWeights(cost=0.5, latency=0.5),
+    )
+
+    assert selected is provider
+
+
+@pytest.mark.parametrize("valor", [1, "sim"])
+def test_router_rejeita_capacidade_verdadeira_mas_nao_true(valor):
+    provider = ScoringTestProvider(
+        "provider",
+        ProviderCapabilities(vision=valor),
+    )
+    router, pricing, latency = create_router([provider])
+    _completar_metricas(provider, pricing, latency)
+
+    with pytest.raises(LookupError):
+        router.select_by_score(
+            required_capabilities=["vision"],
+            estimated_usage=TokenUsage(1000, 1000),
+            weights=ScoringWeights(cost=0.5, latency=0.5),
+        )
+
+
+def test_router_prefere_true_a_verdadeiro_mas_nao_true_com_melhor_pontuacao():
+    truthy = ScoringTestProvider(
+        "truthy",
+        ProviderCapabilities(vision=1),
+    )
+    exato = ScoringTestProvider(
+        "exato",
+        ProviderCapabilities(vision=True),
+    )
+
+    router, pricing, latency = create_router([truthy, exato])
+    _completar_metricas(truthy, pricing, latency, preco=1.0, latencia=100.0)
+    _completar_metricas(exato, pricing, latency, preco=10.0, latencia=500.0)
+
+    selected = router.select_by_score(
+        required_capabilities=["vision"],
+        estimated_usage=TokenUsage(1000, 1000),
+        weights=ScoringWeights(cost=0.5, latency=0.5),
+    )
+
+    assert selected is exato
+
+
+@pytest.mark.parametrize("tools,seleciona", [(1, False), (True, True)])
+def test_router_exige_true_em_todas_as_capacidades(tools, seleciona):
+    provider = ScoringTestProvider(
+        "provider",
+        ProviderCapabilities(vision=True, tools=tools),
+    )
+    router, pricing, latency = create_router([provider])
+    _completar_metricas(provider, pricing, latency)
+
+    if seleciona:
+        selected = router.select_by_score(
+            required_capabilities=["vision", "tools"],
+            estimated_usage=TokenUsage(1000, 1000),
+            weights=ScoringWeights(cost=0.5, latency=0.5),
+        )
+
+        assert selected is provider
+    else:
+        with pytest.raises(LookupError):
+            router.select_by_score(
+                required_capabilities=["vision", "tools"],
+                estimated_usage=TokenUsage(1000, 1000),
+                weights=ScoringWeights(cost=0.5, latency=0.5),
+            )
+
+
+@pytest.mark.parametrize("valor", [False, None])
+def test_router_continua_rejeitando_capacidade_false_ou_none(valor):
+    provider = ScoringTestProvider(
+        "provider",
+        ProviderCapabilities(vision=valor),
+    )
+    router, pricing, latency = create_router([provider])
+    _completar_metricas(provider, pricing, latency)
+
+    with pytest.raises(LookupError):
+        router.select_by_score(
+            required_capabilities=["vision"],
+            estimated_usage=TokenUsage(1000, 1000),
+            weights=ScoringWeights(cost=0.5, latency=0.5),
         )
