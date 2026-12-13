@@ -52,3 +52,69 @@ def test_rejeita_preco_saida_negativo():
 
     with pytest.raises(ValueError):
         calculate_cost(usage, pricing)
+
+
+@pytest.mark.parametrize(
+    "input_tokens,output_tokens",
+    [
+        (True, 50),
+        (100, True),
+        (1.5, 50),
+        (100, 1.5),
+        ("100", 50),
+        (100, None),
+    ],
+)
+def test_rejeita_tokens_nao_inteiros(input_tokens, output_tokens):
+    usage = TokenUsage(input_tokens, output_tokens)
+    pricing = ProviderPricing(1.32, 3.96)
+
+    with pytest.raises(TypeError):
+        calculate_cost(usage, pricing)
+
+
+@pytest.mark.parametrize(
+    "input_price,output_price",
+    [
+        (True, 3.96),
+        (1.32, True),
+        ("1.32", 3.96),
+        (1.32, None),
+    ],
+)
+def test_rejeita_precos_nao_numericos(input_price, output_price):
+    usage = TokenUsage(100, 50)
+    pricing = ProviderPricing(input_price, output_price)
+
+    with pytest.raises(TypeError):
+        calculate_cost(usage, pricing)
+
+
+@pytest.mark.parametrize(
+    "input_price,output_price",
+    [
+        (float("inf"), 3.96),
+        (1.32, float("inf")),
+        (float("nan"), 3.96),
+        (1.32, float("nan")),
+        (float("-inf"), 3.96),
+        (1.32, float("-inf")),
+    ],
+)
+def test_rejeita_precos_nao_finitos(input_price, output_price):
+    usage = TokenUsage(100, 50)
+    pricing = ProviderPricing(input_price, output_price)
+
+    with pytest.raises(ValueError):
+        calculate_cost(usage, pricing)
+
+
+def test_preco_inteiro_e_zero_continuam_validos():
+    assert calculate_cost(
+        TokenUsage(1_000_000, 1_000_000),
+        ProviderPricing(2, 4),
+    ) == 6
+    assert calculate_cost(
+        TokenUsage(100, 50),
+        ProviderPricing(0, 0),
+    ) == 0

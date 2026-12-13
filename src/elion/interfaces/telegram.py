@@ -53,10 +53,27 @@ def split_message(message: str, limit: int = 4096) -> list[str]:
     if limit <= 0:
         raise ValueError("O limite precisa ser positivo.")
 
-    return [
-        message[index:index + limit]
-        for index in range(0, len(message), limit)
-    ] or [""]
+    parts: list[str] = []
+    remaining = message
+
+    while remaining:
+        if len(remaining) <= limit:
+            parts.append(remaining)
+            break
+
+        cut = max(
+            remaining.rfind(" ", 0, limit),
+            remaining.rfind("\n", 0, limit),
+        )
+
+        if cut <= 0:
+            parts.append(remaining[:limit])
+            remaining = remaining[limit:]
+        else:
+            parts.append(remaining[:cut])
+            remaining = remaining[cut + 1:]
+
+    return parts or [""]
 
 
 class TelegramInterface:

@@ -118,3 +118,19 @@ def test_router_seleciona_menor_media_de_latencia():
     router = create_router([provider_a, provider_b], latency)
 
     assert router.select_by_latency(["vision"]) is provider_b
+
+
+@pytest.mark.parametrize(
+    "required_capabilities",
+    ["vision", None, ("vision",)],
+)
+def test_router_rejeita_capacidades_que_nao_sao_lista(required_capabilities):
+    provider = LatencyTestProvider("provider")
+
+    latency = LatencyRegistry()
+    latency.record(provider.provider_id, 100.0)
+
+    router = create_router([provider], latency)
+
+    with pytest.raises(TypeError, match="precisa ser uma lista"):
+        router.select_by_latency(required_capabilities)

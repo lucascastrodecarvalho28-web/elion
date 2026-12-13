@@ -103,6 +103,9 @@ class ModelRouter:
         from elion.core.usage.cost_calculator import calculate_cost
         from elion.core.usage.models import TokenUsage
 
+        if not isinstance(required_capabilities, list):
+            raise TypeError("required_capabilities precisa ser uma lista.")
+
         if not isinstance(estimated_usage, TokenUsage):
             raise TypeError("estimated_usage precisa ser um TokenUsage.")
 
@@ -262,7 +265,7 @@ class ModelRouter:
                     continue
 
             if not all(
-                getattr(provider.capabilities, capability, False)
+                getattr(provider.capabilities, capability, False) is True
                 for capability in required_capabilities
             ):
                 continue
