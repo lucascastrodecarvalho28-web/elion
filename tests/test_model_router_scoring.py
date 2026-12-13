@@ -216,3 +216,20 @@ def test_router_continua_rejeitando_capacidade_false_ou_none(valor):
             estimated_usage=TokenUsage(1000, 1000),
             weights=ScoringWeights(cost=0.5, latency=0.5),
         )
+
+
+@pytest.mark.parametrize(
+    "required_capabilities",
+    ["vision", None, ("vision",)],
+)
+def test_router_rejeita_capacidades_que_nao_sao_lista(required_capabilities):
+    provider = ScoringTestProvider("provider")
+    router, pricing, latency = create_router([provider])
+    _completar_metricas(provider, pricing, latency)
+
+    with pytest.raises(TypeError, match="precisa ser uma lista"):
+        router.select_by_score(
+            required_capabilities=required_capabilities,
+            estimated_usage=TokenUsage(1000, 1000),
+            weights=ScoringWeights(cost=0.5, latency=0.5),
+        )
