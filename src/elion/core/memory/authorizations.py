@@ -116,11 +116,11 @@ class MemoryAuthorization:
                 self.denied_at,
                 self.revoked_at,
             )):
-                    raise ValueError(
-                        "Uma autorização pendente não pode possuir decisão registrada."
+                raise ValueError(
+                    "Uma autorização pendente não pode possuir decisão registrada."
                 )
             if self.confirmation_reference is not None:
-                 raise ValueError(
+                raise ValueError(
                     "Uma autorização pendente não pode possuir referência de confirmação."
                 )
 
