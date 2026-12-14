@@ -87,6 +87,15 @@ def test_pending_rejects_decision_timestamp(base_data):
     with pytest.raises(ValueError):
         MemoryAuthorization(**base_data)
 
+def test_pending_rejects_confirmation_reference(base_data):
+    base_data["confirmation_reference"] = "consent-event-001"
+
+    with pytest.raises(
+        ValueError,
+        match="Uma autorização pendente não pode possuir referência de confirmação",
+    ):
+        MemoryAuthorization(**base_data)
+
 
 def test_granted_requires_timestamp(base_data):
     base_data.update(
