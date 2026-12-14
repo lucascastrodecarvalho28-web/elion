@@ -1,4 +1,5 @@
 from collections.abc import Callable, Sequence
+from uuid import UUID
 
 from psycopg import Connection
 
@@ -19,6 +20,12 @@ class MemoryRepository:
         self.connection_factory = (
             connection_factory or create_memory_backend_connection
         )
+
+    @staticmethod
+    def _validate_uuid(value, field_name: str) -> None:
+        """Valida se um identificador informado é um UUID."""
+        if not isinstance(value, UUID):
+            raise TypeError(f"{field_name} precisa ser um UUID.")
 
     @staticmethod
     def _set_user_context(connection: Connection, owner_id) -> None:
@@ -179,6 +186,9 @@ class MemoryRepository:
 
     def get_memory(self, memory_id, owner_id):
         """Recupera uma memória, sua versão atual e suas fontes."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+
         from elion.core.memory.enums import (
             InformationNature,
             MemoryCategory,
@@ -218,6 +228,9 @@ class MemoryRepository:
                     (memory_id, memory_row[6]),
                 )
                 version_row = cursor.fetchone()
+
+                if version_row is None:
+                    raise ValueError("Versão atual não encontrada.")
 
                 cursor.execute(
                     """
@@ -284,6 +297,9 @@ class MemoryRepository:
         sources: Sequence[MemorySource] = (),
     ) -> None:
         """Adiciona uma versão preservando o histórico da memória."""
+
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
 
         if not isinstance(version, MemoryVersion):
             raise TypeError("version precisa ser MemoryVersion.")
@@ -436,6 +452,9 @@ class MemoryRepository:
 
     def get_memory_versions(self, memory_id, owner_id):
         """Recupera o histórico completo de versões de uma memória."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+
         with self.connection_factory() as connection:
             self._set_user_context(connection, owner_id)
             with connection.cursor() as cursor:
@@ -485,6 +504,10 @@ class MemoryRepository:
 
     def get_memory_version(self, memory_id, owner_id, version_id):
         """Recupera uma versão específica, respeitando o proprietário."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+        self._validate_uuid(version_id, "version_id")
+
         versions = self.get_memory_versions(memory_id, owner_id)
         return next(
             (version for version in versions if version.version_id == version_id),

@@ -365,3 +365,175 @@ def test_get_memory_versions_returns_version_without_sources():
     assert len(versions) == 1
     assert versions[0].version_id == version.version_id
     assert versions[0].source_ids == ()
+
+
+def test_get_memory_returns_memory_version_and_sources():
+    memory, version, source = make_memory_data()
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [
+        (
+            memory.memory_id,
+            memory.owner_id,
+            memory.category.value,
+            memory.nature.value,
+            memory.sensitivity.value,
+            memory.status.value,
+            memory.current_version_id,
+            memory.created_at,
+            memory.updated_at,
+            memory.valid_from,
+            memory.valid_until,
+        ),
+        (
+            version.version_id,
+            version.memory_id,
+            version.version_number,
+            version.content,
+            version.confidence,
+            version.previous_version_id,
+            version.created_at,
+        ),
+    ]
+    cursor.fetchall.return_value = [
+        (
+            source.source_id,
+            source.owner_id,
+            source.source_type.value,
+            source.source_reference,
+            source.created_at,
+            source.description,
+        ),
+    ]
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+    result = repository.get_memory(memory.memory_id, memory.owner_id)
+
+    assert result is not None
+    loaded_memory, loaded_version, loaded_sources = result
+    assert loaded_memory == memory
+    assert loaded_version == version
+    assert loaded_sources == (source,)
+    factory.assert_called_once()
+    assert cursor.execute.call_count == 3
+
+
+def test_get_memory_returns_none_when_memory_does_not_exist():
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.return_value = None
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+    result = repository.get_memory(uuid4(), uuid4())
+
+    assert result is None
+    factory.assert_called_once()
+    assert cursor.execute.call_count == 1
+
+
+def test_get_memory_raises_when_current_version_is_missing():
+    memory, _, _ = make_memory_data()
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [
+        (
+            memory.memory_id,
+            memory.owner_id,
+            memory.category.value,
+            memory.nature.value,
+            memory.sensitivity.value,
+            memory.status.value,
+            memory.current_version_id,
+            memory.created_at,
+            memory.updated_at,
+            memory.valid_from,
+            memory.valid_until,
+        ),
+        None,
+    ]
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="Versão atual não encontrada"):
+        repository.get_memory(memory.memory_id, memory.owner_id)
+
+    assert cursor.execute.call_count == 2
+    cursor.fetchall.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_id", ["invalido", "", 123, None])
+def test_get_memory_rejects_invalid_uuids_without_opening_connection(
+    invalid_id,
+):
+    factory = Mock()
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(TypeError, match="memory_id precisa ser um UUID"):
+        repository.get_memory(invalid_id, uuid4())
+
+    with pytest.raises(TypeError, match="owner_id precisa ser um UUID"):
+        repository.get_memory(uuid4(), invalid_id)
+
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_id", ["invalido", "", 123, None])
+def test_add_version_rejects_invalid_uuids_without_opening_connection(
+    invalid_id,
+):
+    memory, _, _ = make_memory_data()
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=memory.current_version_id,
+    )
+    factory = Mock()
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(TypeError, match="memory_id precisa ser um UUID"):
+        repository.add_version(invalid_id, memory.owner_id, version)
+
+    with pytest.raises(TypeError, match="owner_id precisa ser um UUID"):
+        repository.add_version(memory.memory_id, invalid_id, version)
+
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_id", ["invalido", "", 123, None])
+def test_get_memory_versions_rejects_invalid_uuids_without_opening_connection(
+    invalid_id,
+):
+    factory = Mock()
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(TypeError, match="memory_id precisa ser um UUID"):
+        repository.get_memory_versions(invalid_id, uuid4())
+
+    with pytest.raises(TypeError, match="owner_id precisa ser um UUID"):
+        repository.get_memory_versions(uuid4(), invalid_id)
+
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_id", ["invalido", "", 123, None])
+def test_get_memory_version_rejects_invalid_uuids_without_opening_connection(
+    invalid_id,
+):
+    factory = Mock()
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(TypeError, match="memory_id precisa ser um UUID"):
+        repository.get_memory_version(invalid_id, uuid4(), uuid4())
+
+    with pytest.raises(TypeError, match="owner_id precisa ser um UUID"):
+        repository.get_memory_version(uuid4(), invalid_id, uuid4())
+
+    with pytest.raises(TypeError, match="version_id precisa ser um UUID"):
+        repository.get_memory_version(uuid4(), uuid4(), invalid_id)
+
+    factory.assert_not_called()
