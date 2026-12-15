@@ -25,6 +25,7 @@ def base_data():
 def test_creates_pending_authorization(base_data):
     authorization = MemoryAuthorization(**base_data)
     assert authorization.status == AuthorizationStatus.PENDING
+    assert authorization.confirmation_reference is None
 
 
 def test_generates_authorization_id(base_data):
@@ -85,6 +86,16 @@ def test_rejects_expiration_before_grant(base_data):
 def test_pending_rejects_decision_timestamp(base_data):
     base_data["granted_at"] = _utc_now()
     with pytest.raises(ValueError):
+        MemoryAuthorization(**base_data)
+
+
+def test_pending_rejects_confirmation_reference(base_data):
+    base_data["confirmation_reference"] = "consent-event-001"
+
+    with pytest.raises(
+        ValueError,
+        match="Uma autorização pendente não pode possuir referência de confirmação",
+    ):
         MemoryAuthorization(**base_data)
 
 

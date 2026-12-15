@@ -119,6 +119,11 @@ class MemoryAuthorization:
                 raise ValueError(
                     "Uma autorização pendente não pode possuir decisão registrada."
                 )
+            if self.confirmation_reference is not None:
+                raise ValueError(
+                    "Uma autorização pendente não pode possuir referência de confirmação."
+                )
+
 
         elif self.status == AuthorizationStatus.GRANTED:
             if self.granted_at is None:
