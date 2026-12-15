@@ -101,7 +101,7 @@ def test_router_nao_considera_provider_sem_capacidade_exigida():
     assert selected is compatible
 
 
-def test_router_rejeita_comparacao_com_preco_desconhecido():
+def test_router_pula_provider_sem_preco_e_avalia_os_seguintes():
     priced = CostTestProvider(
         "priced",
         ProviderCapabilities(vision=True),
@@ -118,6 +118,58 @@ def test_router_rejeita_comparacao_com_preco_desconhecido():
     )
 
     router = create_router([priced, unpriced], pricing)
+
+    selected = router.select_by_cost(
+        required_capabilities=["vision"],
+        estimated_usage=TokenUsage(1000, 1000),
+    )
+
+    assert selected is priced
+
+
+def test_router_pula_provider_sem_preco_que_vem_antes():
+    unpriced = CostTestProvider(
+        "unpriced",
+        ProviderCapabilities(vision=True),
+    )
+    priced = CostTestProvider(
+        "priced",
+        ProviderCapabilities(vision=True),
+    )
+
+    pricing = PricingRegistry()
+    pricing.register(
+        priced.provider_id,
+        ProviderPricing(1.0, 1.0),
+    )
+
+    router = create_router([unpriced, priced], pricing)
+
+    selected = router.select_by_cost(
+        required_capabilities=["vision"],
+        estimated_usage=TokenUsage(1000, 1000),
+    )
+
+    assert selected is priced
+
+
+def test_router_rejeita_quando_so_provider_com_preco_e_incompativel():
+    unpriced = CostTestProvider(
+        "unpriced",
+        ProviderCapabilities(vision=True),
+    )
+    priced_incompatible = CostTestProvider(
+        "priced-incompatible",
+        ProviderCapabilities(vision=False),
+    )
+
+    pricing = PricingRegistry()
+    pricing.register(
+        priced_incompatible.provider_id,
+        ProviderPricing(1.0, 1.0),
+    )
+
+    router = create_router([unpriced, priced_incompatible], pricing)
 
     with pytest.raises(LookupError):
         router.select_by_cost(
