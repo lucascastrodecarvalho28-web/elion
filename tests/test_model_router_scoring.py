@@ -4,13 +4,41 @@ from elion.core.providers.capabilities import ProviderCapabilities
 from elion.core.providers.metadata import ProviderMetadata
 from elion.core.providers.metadata_registry import MetadataRegistry
 from elion.core.providers.mock import MockAIProvider
-from elion.core.providers.catalog import ProviderCatalog
+from elion.core.providers.catalog import ProviderCatalog, ProviderCatalogEntry
 from elion.core.providers.latency import LatencyRegistry
 from elion.core.usage.models import TokenUsage
 from elion.core.usage.pricing_registry import PricingRegistry
 from elion.core.usage.models import ProviderPricing
 from elion.core.routing.model_router import ModelRouter
 from elion.core.routing.scoring import ScoringWeights
+
+
+class CatalogOverrideTestCatalog(ProviderCatalog):
+    def __init__(
+        self,
+        metadata_registry,
+        pricing_registry,
+        capabilities_by_provider_id,
+    ):
+        super().__init__(
+            metadata_registry=metadata_registry,
+            pricing_registry=pricing_registry,
+        )
+        self._capabilities_by_provider_id = capabilities_by_provider_id
+
+    def describe(self, provider):
+        entry = super().describe(provider)
+        return ProviderCatalogEntry(
+            provider_id=entry.provider_id,
+            provider_name=entry.provider_name,
+            model_name=entry.model_name,
+            capabilities=self._capabilities_by_provider_id.get(
+                entry.provider_id,
+                entry.capabilities,
+            ),
+            metadata=entry.metadata,
+            pricing=entry.pricing,
+        )
 
 
 class ScoringTestProvider(MockAIProvider):
@@ -99,6 +127,71 @@ def test_router_ignora_provider_sem_latencia():
     )
 
     assert selected is complete
+
+
+def create_router_com_catalogo(providers, capabilities_by_provider_id):
+    metadata_registry = MetadataRegistry()
+    pricing_registry = PricingRegistry()
+    latency_registry = LatencyRegistry()
+
+    catalog = CatalogOverrideTestCatalog(
+        metadata_registry=metadata_registry,
+        pricing_registry=pricing_registry,
+        capabilities_by_provider_id=capabilities_by_provider_id,
+    )
+
+    for provider in providers:
+        metadata_registry.register(
+            provider.provider_id,
+            ProviderMetadata(display_name=provider.provider_name),
+        )
+
+    return ModelRouter(
+        providers=providers,
+        catalog=catalog,
+        latency_registry=latency_registry,
+    ), pricing_registry, latency_registry
+
+
+def test_router_consulta_capabilities_pelo_catalogo():
+    provider = ScoringTestProvider(
+        "provider",
+        ProviderCapabilities(vision=True),
+    )
+
+    router, pricing, latency = create_router_com_catalogo(
+        [provider],
+        {provider.provider_id: ProviderCapabilities(vision=False)},
+    )
+    _completar_metricas(provider, pricing, latency)
+
+    with pytest.raises(LookupError):
+        router.select_by_score(
+            required_capabilities=["vision"],
+            estimated_usage=TokenUsage(1000, 1000),
+            weights=ScoringWeights(cost=0.5, latency=0.5),
+        )
+
+
+def test_router_aceita_capability_confirmada_pelo_catalogo():
+    provider = ScoringTestProvider(
+        "provider",
+        ProviderCapabilities(vision=False),
+    )
+
+    router, pricing, latency = create_router_com_catalogo(
+        [provider],
+        {provider.provider_id: ProviderCapabilities(vision=True)},
+    )
+    _completar_metricas(provider, pricing, latency)
+
+    selected = router.select_by_score(
+        required_capabilities=["vision"],
+        estimated_usage=TokenUsage(1000, 1000),
+        weights=ScoringWeights(cost=0.5, latency=0.5),
+    )
+
+    assert selected is provider
 
 
 def test_router_rejeita_pesos_invalidos():

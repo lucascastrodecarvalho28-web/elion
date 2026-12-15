@@ -141,10 +141,7 @@ class ModelRouter:
                 continue
 
             if entry.pricing is None:
-                raise LookupError(
-                    "Não é possível comparar custos: "
-                    f"o preço de {provider.provider_id} não está cadastrado."
-                )
+                continue
 
             cost = calculate_cost(estimated_usage, entry.pricing)
             candidates.append((cost, provider))
@@ -264,13 +261,13 @@ class ModelRouter:
                 if status is not AvailabilityStatus.AVAILABLE:
                     continue
 
+            entry = self._catalog.describe(provider)
+
             if not all(
-                getattr(provider.capabilities, capability, False) is True
+                getattr(entry.capabilities, capability, False) is True
                 for capability in required_capabilities
             ):
                 continue
-
-            entry = self._catalog.describe(provider)
 
             cost = None
             latency_ms = None
