@@ -51,7 +51,7 @@ def iniciar_elion_telegram() -> None:
     session_manager = SessionManager(storage=storage)
 
     memory_repository = None
-    if os.getenv("ELION_MEMORY_DATABASE_URL"):
+    if os.getenv("ELION_MEMORY_DATABASE_URL", "").strip():
         memory_repository = MemoryRepository()
 
     assistant = ElionAssistant(
