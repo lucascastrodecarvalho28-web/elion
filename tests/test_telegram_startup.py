@@ -91,3 +91,66 @@ def test_inicializador_fecha_memoria_se_polling_falhar(monkeypatch):
             main_telegram.iniciar_elion_telegram()
 
     session_manager.close.assert_called_once()
+
+
+def test_inicializador_cria_assistente_com_memory_repository(monkeypatch):
+    configure_environment(monkeypatch)
+    monkeypatch.setenv("ELION_MEMORY_DATABASE_URL", "presente")
+
+    provider = Mock()
+    storage = Mock()
+    session_manager = Mock()
+    application = Mock()
+    memory_repository = Mock()
+
+    with (
+        patch.object(main_telegram, "create_provider", return_value=provider),
+        patch.object(main_telegram, "SQLiteConversationStorage", return_value=storage),
+        patch.object(main_telegram, "SessionManager", return_value=session_manager),
+        patch.object(
+            main_telegram,
+            "MemoryRepository",
+            return_value=memory_repository,
+        ) as create_repository,
+        patch.object(
+            main_telegram,
+            "create_telegram_application",
+            return_value=application,
+        ) as create_application,
+    ):
+        main_telegram.iniciar_elion_telegram()
+
+    create_repository.assert_called_once_with()
+    assistant = create_application.call_args.kwargs["assistant"]
+    assert assistant.memory_repository is memory_repository
+    application.run_polling.assert_called_once()
+    session_manager.close.assert_called_once()
+
+
+def test_inicializador_cria_assistente_sem_memory_repository(monkeypatch):
+    configure_environment(monkeypatch)
+    monkeypatch.delenv("ELION_MEMORY_DATABASE_URL", raising=False)
+
+    provider = Mock()
+    storage = Mock()
+    session_manager = Mock()
+    application = Mock()
+
+    with (
+        patch.object(main_telegram, "create_provider", return_value=provider),
+        patch.object(main_telegram, "SQLiteConversationStorage", return_value=storage),
+        patch.object(main_telegram, "SessionManager", return_value=session_manager),
+        patch.object(main_telegram, "MemoryRepository") as create_repository,
+        patch.object(
+            main_telegram,
+            "create_telegram_application",
+            return_value=application,
+        ) as create_application,
+    ):
+        main_telegram.iniciar_elion_telegram()
+
+    create_repository.assert_not_called()
+    assistant = create_application.call_args.kwargs["assistant"]
+    assert assistant.memory_repository is None
+    application.run_polling.assert_called_once()
+    session_manager.close.assert_called_once()

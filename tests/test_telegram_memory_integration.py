@@ -44,8 +44,8 @@ def make_update(user_id, text):
 
 def make_integration():
     identities = {
-        "123": str(uuid4()),
-        "456": str(uuid4()),
+        "123": uuid4(),
+        "456": uuid4(),
     }
 
     provider = IntegrationProvider()
@@ -105,11 +105,11 @@ def test_telegram_preserva_historico_do_mesmo_usuario():
     )
 
     session = session_manager.get_or_create_main_session(
-        identities["123"]
+        str(identities["123"])
     )
 
     history = session_manager.get_history(
-        identities["123"],
+        str(identities["123"]),
         session.session_id,
     )
 
@@ -153,10 +153,10 @@ def test_telegram_isola_historico_entre_usuarios():
     )
 
     session_123 = session_manager.get_or_create_main_session(
-        identities["123"]
+        str(identities["123"])
     )
     session_456 = session_manager.get_or_create_main_session(
-        identities["456"]
+        str(identities["456"])
     )
 
     assert session_123.session_id != session_456.session_id
@@ -167,7 +167,7 @@ def test_telegram_isola_historico_entre_usuarios():
 
 def test_telegram_recupera_conversa_sqlite_apos_reinicializacao(tmp_path):
     database = tmp_path / "elion.db"
-    internal_user_id = str(uuid4())
+    internal_user_id = uuid4()
 
     resolver = lambda external_id: (
         internal_user_id if external_id == "123" else None
