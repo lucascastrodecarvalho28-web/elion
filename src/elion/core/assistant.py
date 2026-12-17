@@ -1,4 +1,6 @@
+import logging
 from time import perf_counter
+from uuid import UUID
 from elion.core.routing.model_router import ModelRouter
 from elion.core.routing.task_profile import TaskProfile
 from elion.core.task_interpreter import TaskInterpreter, TaskInterpretation
@@ -23,6 +25,9 @@ from elion.core.errors import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 class ElionAssistant:
     """Núcleo principal do assistente ELION."""
 
@@ -37,6 +42,7 @@ class ElionAssistant:
         session_manager: SessionManager | None = None,
         recovery_executor: RecoveryExecutor | None = None,
         context_assembly: ContextAssembly | None = None,
+        memory_repository=None,
     ):
         self.provider = provider
         self.pricing_registry = pricing_registry
@@ -53,6 +59,7 @@ class ElionAssistant:
             if context_assembly is not None
             else ContextAssembly()
         )
+        self.memory_repository = memory_repository
         self.last_provider_id = None
         self.last_execution_metadata = None
         self.last_task_interpretation = None
@@ -63,6 +70,7 @@ class ElionAssistant:
         task_profile: TaskProfile | None = None,
         user_id: str = "local-user",
         session_id: str | None = None,
+        owner_id: UUID | None = None,
     ) -> str:
         self.last_provider_id = None
         self.last_execution_metadata = None
@@ -81,6 +89,9 @@ class ElionAssistant:
 
         if not isinstance(user_id, str) or not user_id.strip():
             return "Erro: identificador do usuário inválido."
+
+        if owner_id is not None and not isinstance(owner_id, UUID):
+            return "Erro: identificador do proprietário inválido."
 
         try:
             session = (
@@ -141,9 +152,31 @@ class ElionAssistant:
                 session.session_id,
             )
 
+            memories = ()
+            if (
+                self.memory_repository is not None
+                and owner_id is not None
+            ):
+                try:
+                    active_memories = (
+                        self.memory_repository.list_active_memories(
+                            owner_id
+                        )
+                    )
+                    memories = [
+                        version.content
+                        for _, version in active_memories
+                    ]
+                except Exception:
+                    logger.exception(
+                        "Falha ao consultar memórias ativas."
+                    )
+                    memories = ()
+
             conversation = self.context_assembly.assemble(
                 history,
                 message,
+                memories=memories,
             )
 
             if self.model_router is not None:
