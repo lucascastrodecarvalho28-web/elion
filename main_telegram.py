@@ -6,6 +6,7 @@ from elion.core.assistant import ElionAssistant
 from elion.core.conversation.config import get_database_path
 from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
+from elion.core.memory.repository import MemoryRepository
 from elion.core.providers.factory import create_provider, list_providers
 from elion.core.security.logging import install_secret_redaction
 from elion.interfaces.telegram import (
@@ -49,9 +50,14 @@ def iniciar_elion_telegram() -> None:
     storage = SQLiteConversationStorage(get_database_path())
     session_manager = SessionManager(storage=storage)
 
+    memory_repository = None
+    if os.getenv("ELION_MEMORY_DATABASE_URL", "").strip():
+        memory_repository = MemoryRepository()
+
     assistant = ElionAssistant(
         provider=provider,
         session_manager=session_manager,
+        memory_repository=memory_repository,
     )
 
     try:

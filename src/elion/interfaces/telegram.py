@@ -172,6 +172,7 @@ class TelegramInterface:
                     self.assistant.process_message,
                     text,
                     user_id=user_id,
+                    owner_id=internal_user_id,
                 )
 
             parts = split_message(response)
