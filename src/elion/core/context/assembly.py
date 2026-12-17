@@ -109,7 +109,7 @@ class ContextAssembly:
             if not isinstance(item, str):
                 raise TypeError("Cada memória precisa ser um texto.")
 
-            content = item.strip()
+            content = " ".join(item.split())
             if content:
                 selected_memories.append(content)
 
