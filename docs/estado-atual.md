@@ -63,7 +63,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - A1.1 (PR #12, squash commit c4c6e7d): `list_active_memories(owner_id)` no `MemoryRepository`, filtrando `owner_id`, status `active`, validade (`valid_from` e `valid_until` com `now()`), exclusão de sensibilidade `credentials`, versão atual e fontes; ordenação por `updated_at DESC, memory_id`.
 - A1.2 (PR #13, squash commit fa9572a): bloco de memórias no `ContextAssembly` como mensagem `user` auxiliar separada, antes do histórico; limites iniciais de 5 memórias e 2000 caracteres; normalização de cada memória para uma linha; sem memória válida, a saída fica igual à anterior.
 - A1.3 (PR #14, squash commit 6c3d933): `ElionAssistant` recebe `memory_repository` opcional e `owner_id` opcional; `owner_id` separado de `user_id`; falha na consulta continua a conversa sem memória; memória não é salva no histórico SQLite.
-- A1.4 (PR #15, squash commit 7b35e22): Telegram passa o UUID resolvido como `owner_id`; `main_telegram.py` cria `MemoryRepository` somente quando `ELION_MEMORY_DATABASE_URL` está presente e não vazia; sem a variável, o assistente roda sem repositório de memória.
+- A1.4 (PR #15, squash commit 7b35e22): Telegram passa o UUID resolvido como `owner_id`; `main_telegram.py` cria `MemoryRepository` somente quando `ELION_MEMORY_DATABASE_URL` está presente e contém conteúdo não vazio após a remoção de espaços (`strip()`); variável ausente, vazia ou só com espaços resulta em assistente sem repositório de memória.
 - Validação: suíte na main com 859 aprovados, 14 ignorados e 0 falhas em 17/12/2026. Os 14 ignorados são operacionais/de integração sem URLs de laboratório; a validação operacional de RLS da A1 continua pendente. Não houve validação com Supabase remoto, Telegram real ou RLS operacional.
 
 **Validação do Memory Repository em 05/12/2026:**
@@ -142,7 +142,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Seleção por ELION_PROVIDER.
 - Configuração de token e usuários autorizados.
 - Inicialização explícita do SQLite.
-- Criação condicional do `MemoryRepository` somente quando `ELION_MEMORY_DATABASE_URL` está presente e não vazia; sem a variável, o assistente roda sem repositório de memória.
+- Criação condicional do `MemoryRepository` somente quando `ELION_MEMORY_DATABASE_URL` está presente e contém conteúdo não vazio após a remoção de espaços (`strip()`); variável ausente, vazia ou só com espaços resulta em assistente sem repositório de memória.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
