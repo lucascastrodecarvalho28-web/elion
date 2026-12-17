@@ -3,8 +3,10 @@
 O Elion é um gerenciador de IA em Python: ele roteia tarefas entre modelos
 de IA, guarda memória de conversa e conversa com o usuário pelo Telegram.
 Quem decide é o Lucas. O agente propõe, executa escopo pequeno e prova com
-teste; commit, push, merge e exclusão de branch são sempre do Lucas,
-depois de auditoria. Apagar branch só depois do merge confirmado.
+teste. O agente só commita e dá push quando o Lucas mandar explicitamente,
+depois dos testes verdes, nunca direto na main. Merge e exclusão de branch
+continuam sendo decisão do Lucas, depois de auditoria. Apagar branch só
+depois do merge confirmado.
 
 ## Fluxo de toda tarefa
 
@@ -21,7 +23,10 @@ depois de auditoria. Apagar branch só depois do merge confirmado.
    por ambiente, e isso não é validação operacional.
 4. Diff limpo: ao final, mostrar o git diff e explicar em português simples
    o que mudou e o que não mudou.
-5. Nunca commitar, dar push, fazer merge ou apagar branch.
+5. Só commitar e dar push quando o Lucas mandar explicitamente, depois dos
+   testes verdes, nunca direto na main. Merge e exclusão de branch continuam
+   sendo decisão do Lucas, depois de auditoria. Apagar branch só depois do
+   merge confirmado.
 
 ## Regras de segurança
 
