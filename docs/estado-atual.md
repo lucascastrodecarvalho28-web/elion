@@ -155,7 +155,7 @@ As APIs reais ainda dependem de configuração e validação externa.
   - 15/12/2026, após o PR #6 (A7, squash commit 077efe3): 784 aprovados, 13 ignorados, 0 falhas.
   - 17/12/2026, após o PR #8 (A8, squash commit 053e3b0): 798 aprovados, 13 ignorados, 0 falhas.
   - 17/12/2026, após o PR #10 (A9, squash commit 886f765): 816 aprovados, 13 ignorados, 0 falhas.
-  - 17/12/2026, após o PR #12 (A1.1, squash commit c4c6e7d): 823 aprovados, 14 ignorados, 0 falhas.
+  - 17/12/2026, após o PR #12 (A1.1, squash commit c4c6e7d): 824 aprovados, 14 ignorados, 0 falhas.
   - 17/12/2026, após o PR #13 (A1.2, squash commit fa9572a): 845 aprovados, 14 ignorados, 0 falhas.
   - 17/12/2026, após o PR #14 (A1.3, squash commit 6c3d933): 856 aprovados, 14 ignorados, 0 falhas.
   - 17/12/2026, após o PR #15 (A1.4, squash commit 7b35e22): 859 aprovados, 14 ignorados, 0 falhas.
@@ -272,7 +272,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - 15/12/2026, após o PR #6 (A7, squash commit 077efe3): 784 aprovados, 13 ignorados, 0 falhas.
 - 17/12/2026, após o PR #8 (A8, squash commit 053e3b0): 798 aprovados, 13 ignorados, 0 falhas.
 - 17/12/2026, após o PR #10 (A9, squash commit 886f765): 816 aprovados, 13 ignorados, 0 falhas.
-- 17/12/2026, após o PR #12 (A1.1, squash commit c4c6e7d): 823 aprovados, 14 ignorados, 0 falhas.
+- 17/12/2026, após o PR #12 (A1.1, squash commit c4c6e7d): 824 aprovados, 14 ignorados, 0 falhas.
 - 17/12/2026, após o PR #13 (A1.2, squash commit fa9572a): 845 aprovados, 14 ignorados, 0 falhas.
 - 17/12/2026, após o PR #14 (A1.3, squash commit 6c3d933): 856 aprovados, 14 ignorados, 0 falhas.
 - 17/12/2026, após o PR #15 (A1.4, squash commit 7b35e22): 859 aprovados, 14 ignorados, 0 falhas.
@@ -298,7 +298,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - PR #9, em 17/12/2026, squash commit b71314b: atualização desta documentação após a A8 e da regra de commit/push do `AGENTS.md`.
 - PR #10, em 17/12/2026, squash commit 886f765: A9, normalização e validação de `provider_id` no `PricingRegistry`; suíte com 816 aprovados, 13 ignorados, 0 falhas.
 - PR #11, em 17/12/2026, squash commit 6baca6f: atualização desta documentação após a A9.
-- PR #12, em 17/12/2026, squash commit c4c6e7d: A1.1, consulta de memórias ativas no `MemoryRepository`; suíte com 823 aprovados, 14 ignorados, 0 falhas.
+- PR #12, em 17/12/2026, squash commit c4c6e7d: A1.1, consulta de memórias ativas no `MemoryRepository`; suíte com 824 aprovados, 14 ignorados, 0 falhas.
 - PR #13, em 17/12/2026, squash commit fa9572a: A1.2, bloco de memórias no `ContextAssembly`; suíte com 845 aprovados, 14 ignorados, 0 falhas.
 - PR #14, em 17/12/2026, squash commit 6c3d933: A1.3, consulta e injeção de memórias no `ElionAssistant`; suíte com 856 aprovados, 14 ignorados, 0 falhas.
 - PR #15, em 17/12/2026, squash commit 7b35e22: A1.4, ligação com Telegram e inicialização; suíte com 859 aprovados, 14 ignorados, 0 falhas.
