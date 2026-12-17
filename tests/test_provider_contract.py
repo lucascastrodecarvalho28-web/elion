@@ -30,3 +30,48 @@ def test_provider_retorna_capacidades_desconhecidas():
     assert provider.capabilities.audio_input is None
     assert provider.capabilities.audio_output is None
     assert provider.capabilities.structured_output is None
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [
+            {"role": "user", "content": "   "},
+        ],
+        [
+            {"role": "user", "content": "Olá"},
+            {"role": "assistant", "content": "\t\n  "},
+            {"role": "user", "content": "Continua"},
+        ],
+    ],
+)
+def test_base_provider_rejeita_conteudo_so_com_espacos(messages):
+    provider = ConcreteTestProvider()
+
+    with pytest.raises(ValueError, match="mensagem inválida"):
+        provider.generate_conversation(messages)
+
+
+def test_base_provider_rejeita_historico_terminado_em_assistant():
+    provider = ConcreteTestProvider()
+
+    with pytest.raises(
+        ValueError,
+        match="A última mensagem precisa ser do usuário",
+    ):
+        provider.generate_conversation([
+            {"role": "user", "content": "Olá"},
+            {"role": "assistant", "content": "Resposta"},
+        ])
+
+
+def test_base_provider_usa_ultima_mensagem_do_usuario():
+    provider = ConcreteTestProvider()
+
+    response = provider.generate_conversation([
+        {"role": "user", "content": "Olá"},
+        {"role": "assistant", "content": "Resposta anterior"},
+        {"role": "user", "content": "Tudo bem?"},
+    ])
+
+    assert response == "Resposta: Tudo bem?"

@@ -37,18 +37,13 @@ class BaseAIProvider(ABC):
                 not isinstance(message, dict)
                 or message.get("role") not in {"user", "assistant"}
                 or not isinstance(message.get("content"), str)
+                or not message["content"].strip()
             ):
                 raise ValueError("O histórico contém uma mensagem inválida.")
 
-        user_messages = [
-            message["content"]
-            for message in messages
-            if message["role"] == "user"
-        ]
-
-        if not user_messages:
-            raise ValueError("O histórico precisa conter uma mensagem do usuário.")
+        if messages[-1]["role"] != "user":
+            raise ValueError("A última mensagem precisa ser do usuário.")
 
         # Provedores legados recebem apenas a última mensagem.
         # O histórico completo não é preservado nesse fallback.
-        return self.generate_response(user_messages[-1])
+        return self.generate_response(messages[-1]["content"])

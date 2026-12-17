@@ -2,6 +2,8 @@ import os
 
 from openai import (
     OpenAI,
+    APIError,
+    APIStatusError,
     AuthenticationError,
     APIConnectionError,
     APITimeoutError,
@@ -103,6 +105,38 @@ class DeepSeekAIProvider(BaseAIProvider):
         except APIConnectionError:
             raise ProviderConnectionError(
                 "Não foi possível conectar ao DeepSeek."
+            ) from None
+
+        except APIStatusError as error:
+            status = getattr(error, "status_code", None)
+
+            if status in (401, 403):
+                raise ProviderAuthenticationError(
+                    "Falha de autenticação com o DeepSeek."
+                ) from None
+
+            if status == 429:
+                raise ProviderRateLimitError(
+                    "Limite de requisições do DeepSeek atingido."
+                ) from None
+
+            if status in (408, 504):
+                raise ProviderTimeoutError(
+                    "Tempo limite excedido ao consultar o DeepSeek."
+                ) from None
+
+            if isinstance(status, int) and status >= 500:
+                raise ProviderConnectionError(
+                    "O serviço DeepSeek está temporariamente indisponível."
+                ) from None
+
+            raise ProviderResponseError(
+                "O DeepSeek retornou um erro na solicitação."
+            ) from None
+
+        except APIError:
+            raise ProviderResponseError(
+                "O DeepSeek retornou um erro na solicitação."
             ) from None
 
         choices = getattr(response, "choices", None)
