@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import psycopg
@@ -7,6 +8,7 @@ import pytest
 from elion.core.memory.enums import (
     InformationNature,
     MemoryCategory,
+    MemoryStatus,
     SensitivityLevel,
     SourceType,
 )
@@ -1388,3 +1390,197 @@ def test_save_memory_rollback_clears_transaction_context_on_same_connection():
                     "DELETE FROM elion.elion_users WHERE user_id = %s",
                     (owner_id,),
                 )
+
+
+def test_list_active_memories_in_real_postgres():
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
+
+    owner_a, owner_b = uuid4(), uuid4()
+    now = datetime.now(timezone.utc)
+
+    def build_memory(
+        owner_id,
+        *,
+        status=MemoryStatus.ACTIVE,
+        sensitivity=SensitivityLevel.COMMON,
+        valid_from=None,
+        valid_until=None,
+        content="Memória ativa.",
+        source_ids=(),
+    ):
+        memory_id = uuid4()
+        version_id = uuid4()
+        memory = Memory(
+            owner_id=owner_id,
+            memory_id=memory_id,
+            category=MemoryCategory.PREFERENCE,
+            nature=InformationNature.EXPLICIT,
+            sensitivity=sensitivity,
+            status=status,
+            current_version_id=version_id,
+            valid_from=valid_from,
+            valid_until=valid_until,
+        )
+        version = MemoryVersion(
+            memory_id=memory_id,
+            version_id=version_id,
+            version_number=1,
+            content=content,
+            confidence=0.95,
+            source_ids=source_ids,
+        )
+        return memory, version
+
+    with psycopg.connect(admin_url) as connection:
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s), (%s)",
+            (owner_a, owner_b),
+        )
+
+    try:
+        repository = MemoryRepository()
+
+        first_source = MemorySource(
+            owner_id=owner_a,
+            source_type=SourceType.USER_INSTRUCTION,
+            source_reference="integration-test-active-1",
+            source_id=uuid4(),
+        )
+        second_source = MemorySource(
+            owner_id=owner_a,
+            source_type=SourceType.USER_INSTRUCTION,
+            source_reference="integration-test-active-2",
+            source_id=uuid4(),
+        )
+        active_memory, active_version = build_memory(
+            owner_a,
+            content="Memória ativa válida.",
+            source_ids=(first_source.source_id, second_source.source_id),
+        )
+        repository.save_memory(
+            active_memory,
+            active_version,
+            [first_source, second_source],
+        )
+
+        excluded = [
+            build_memory(owner_a, status=MemoryStatus.PENDING),
+            build_memory(owner_a, status=MemoryStatus.SUPERSEDED),
+            build_memory(owner_a, status=MemoryStatus.ARCHIVED),
+            build_memory(owner_a, status=MemoryStatus.EXPIRED),
+            build_memory(owner_a, status=MemoryStatus.DELETED),
+            build_memory(
+                owner_a,
+                valid_from=now - timedelta(days=2),
+                valid_until=now - timedelta(days=1),
+            ),
+            build_memory(owner_a, valid_from=now + timedelta(days=1)),
+            build_memory(owner_a, sensitivity=SensitivityLevel.CREDENTIALS),
+        ]
+        for memory, version in excluded:
+            repository.save_memory(memory, version)
+
+        other_owner_source = MemorySource(
+            owner_id=owner_b,
+            source_type=SourceType.USER_INSTRUCTION,
+            source_reference="integration-test-other-owner",
+            source_id=uuid4(),
+        )
+        other_owner_memory, other_owner_version = build_memory(
+            owner_b,
+            source_ids=(other_owner_source.source_id,),
+        )
+        repository.save_memory(
+            other_owner_memory,
+            other_owner_version,
+            [other_owner_source],
+        )
+
+        updated_memory, first_version = build_memory(
+            owner_a, content="Versão antiga."
+        )
+        repository.save_memory(updated_memory, first_version)
+        second_version = MemoryVersion(
+            memory_id=updated_memory.memory_id,
+            version_id=uuid4(),
+            version_number=2,
+            content="Versão atual.",
+            confidence=0.98,
+            previous_version_id=first_version.version_id,
+        )
+        repository.add_version(
+            updated_memory.memory_id,
+            owner_a,
+            second_version,
+        )
+
+        results = repository.list_active_memories(owner_a)
+        by_memory_id = {
+            memory.memory_id: (memory, version)
+            for memory, version in results
+        }
+
+        assert set(by_memory_id) == {
+            active_memory.memory_id,
+            updated_memory.memory_id,
+        }
+        _, active_loaded_version = by_memory_id[active_memory.memory_id]
+        assert active_loaded_version.content == "Memória ativa válida."
+        assert set(active_loaded_version.source_ids) == {
+            first_source.source_id,
+            second_source.source_id,
+        }
+        assert len(active_loaded_version.source_ids) == 2
+        assert (
+            other_owner_source.source_id
+            not in active_loaded_version.source_ids
+        )
+        assert by_memory_id[updated_memory.memory_id][1].version_id == (
+            second_version.version_id
+        )
+        assert by_memory_id[updated_memory.memory_id][1].content == (
+            "Versão atual."
+        )
+
+        for memory, _ in excluded:
+            assert memory.memory_id not in by_memory_id
+
+        other_results = repository.list_active_memories(owner_b)
+        assert [
+            memory.memory_id for memory, _ in other_results
+        ] == [other_owner_memory.memory_id]
+        assert other_results[0][1].source_ids == (
+            other_owner_source.source_id,
+        )
+    finally:
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                "DELETE FROM elion.memory_version_sources "
+                "WHERE owner_id IN (%s, %s)",
+                (owner_a, owner_b),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_versions "
+                "WHERE owner_id IN (%s, %s)",
+                (owner_a, owner_b),
+            )
+            connection.execute(
+                "DELETE FROM elion.memories "
+                "WHERE owner_id IN (%s, %s)",
+                (owner_a, owner_b),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_sources "
+                "WHERE owner_id IN (%s, %s)",
+                (owner_a, owner_b),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users "
+                "WHERE user_id IN (%s, %s)",
+                (owner_a, owner_b),
+            )

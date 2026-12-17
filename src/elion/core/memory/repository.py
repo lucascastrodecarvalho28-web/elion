@@ -289,6 +289,92 @@ class MemoryRepository:
 
         return memory, version, sources
 
+    def list_active_memories(self, owner_id):
+        """Lista memórias ativas e válidas do proprietário."""
+        self._validate_uuid(owner_id, "owner_id")
+
+        from elion.core.memory.enums import (
+            InformationNature,
+            MemoryCategory,
+            MemoryStatus,
+            SensitivityLevel,
+        )
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        m.memory_id, m.owner_id, m.category, m.nature,
+                        m.sensitivity, m.status, m.current_version_id,
+                        m.created_at, m.updated_at, m.valid_from,
+                        m.valid_until,
+                        v.version_id, v.memory_id, v.version_number,
+                        v.content, v.confidence, v.previous_version_id,
+                        v.created_at,
+                        vs.source_id
+                    FROM elion.memories m
+                    JOIN elion.memory_versions v
+                      ON v.version_id = m.current_version_id
+                     AND v.memory_id = m.memory_id
+                     AND v.owner_id = m.owner_id
+                    LEFT JOIN elion.memory_version_sources vs
+                      ON vs.memory_id = m.memory_id
+                     AND vs.version_id = v.version_id
+                     AND vs.owner_id = m.owner_id
+                    WHERE m.owner_id = %s
+                      AND m.status = 'active'
+                      AND m.sensitivity <> 'credentials'
+                      AND (m.valid_from IS NULL OR m.valid_from <= now())
+                      AND (m.valid_until IS NULL OR m.valid_until > now())
+                    ORDER BY m.updated_at DESC, m.memory_id, vs.source_id
+                    """,
+                    (owner_id,),
+                )
+                rows = cursor.fetchall()
+
+        grouped = {}
+        for row in rows:
+            memory_id = row[0]
+            if memory_id not in grouped:
+                grouped[memory_id] = {
+                    "memory": Memory(
+                        memory_id=row[0],
+                        owner_id=row[1],
+                        category=MemoryCategory(row[2]),
+                        nature=InformationNature(row[3]),
+                        sensitivity=SensitivityLevel(row[4]),
+                        status=MemoryStatus(row[5]),
+                        current_version_id=row[6],
+                        created_at=row[7],
+                        updated_at=row[8],
+                        valid_from=row[9],
+                        valid_until=row[10],
+                    ),
+                    "version": row[11:18],
+                    "source_ids": [],
+                }
+            if row[18] is not None:
+                grouped[memory_id]["source_ids"].append(row[18])
+
+        return [
+            (
+                data["memory"],
+                MemoryVersion(
+                    version_id=data["version"][0],
+                    memory_id=data["version"][1],
+                    version_number=data["version"][2],
+                    content=data["version"][3],
+                    confidence=data["version"][4],
+                    previous_version_id=data["version"][5],
+                    created_at=data["version"][6],
+                    source_ids=tuple(data["source_ids"]),
+                ),
+            )
+            for data in grouped.values()
+        ]
+
     def add_version(
         self,
         memory_id,
