@@ -2,7 +2,7 @@
 
 **Versão:** 0.10
 **Data:** 17/12/2026
-**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados em laboratórios PostgreSQL locais nas rodadas anteriores registradas na seção 2.3; testes de rollback e limpeza do contexto transacional aprovados; conexão real com Telegram pendente; v0.10 na main desde 13/12/2026; branch piloto-vibe-code integrada pelo PR #1 (merge commit 5fa3fdf); AGENTS.md na main pelo PR #2 (merge commit a3e4ea6); A5 e A6 na main em 14/12/2026 pelos PR #3 (squash commit 3fa12e9) e PR #4 (squash commit 680f904); A7 na main em 15/12/2026 pelo PR #6 (squash commit 077efe3); A8 na main em 17/12/2026 pelo PR #8 (squash commit 053e3b0).
+**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados em laboratórios PostgreSQL locais nas rodadas anteriores registradas na seção 2.3; testes de rollback e limpeza do contexto transacional aprovados; conexão real com Telegram pendente; v0.10 na main desde 13/12/2026; branch piloto-vibe-code integrada pelo PR #1 (merge commit 5fa3fdf); AGENTS.md na main pelo PR #2 (merge commit a3e4ea6); A5 e A6 na main em 14/12/2026 pelos PR #3 (squash commit 3fa12e9) e PR #4 (squash commit 680f904); A7 na main em 15/12/2026 pelo PR #6 (squash commit 077efe3); A8 na main em 17/12/2026 pelo PR #8 (squash commit 053e3b0); A9 na main em 17/12/2026 pelo PR #10 (squash commit 886f765).
 
 ## 1. Situação geral
 
@@ -133,7 +133,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
-- 798 testes aprovados, 13 ignorados (skipped) e 0 falhas na suíte completa em 17/12/2026, na main, após o PR #8 (squash commit 053e3b0).
+- 816 testes aprovados, 13 ignorados (skipped) e 0 falhas na suíte completa em 17/12/2026, na main, após o PR #10 (squash commit 886f765).
 - Os 13 testes ignorados continuam sendo operacionais/de integração de memória e do Identity Resolver, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução). A ausência de ambiente de laboratório não representa validação operacional bem-sucedida dessas áreas, e teste ignorado nunca conta como aprovado.
 - Marcos datados da suíte na main:
   - 13/12/2026, após o PR #1 (merge commit 5fa3fdf), v0.10 na main: 760 aprovados, 13 ignorados, 0 falhas.
@@ -141,10 +141,12 @@ As APIs reais ainda dependem de configuração e validação externa.
   - 14/12/2026, após o PR #4 (A6, squash commit 680f904): 780 aprovados, 13 ignorados, 0 falhas.
   - 15/12/2026, após o PR #6 (A7, squash commit 077efe3): 784 aprovados, 13 ignorados, 0 falhas.
   - 17/12/2026, após o PR #8 (A8, squash commit 053e3b0): 798 aprovados, 13 ignorados, 0 falhas.
+  - 17/12/2026, após o PR #10 (A9, squash commit 886f765): 816 aprovados, 13 ignorados, 0 falhas.
 - A5 (PR #3, 3fa12e9): validação de `UUID` antes de abrir conexão no `MemoryRepository`.
 - A6 (PR #4, 680f904): `MemoryAuthorization` com status `PENDING` rejeita `confirmation_reference` preenchida.
 - A7 (PR #6, 077efe3): consistência do `ModelRouter`. `select_by_cost` pula provedores compatíveis sem preço cadastrado e escolhe o menor custo entre os preços conhecidos, mantendo `LookupError` quando nenhum provedor compatível tem preço. `select_by_score` consulta as capabilities pelo catálogo, usando `entry.capabilities`.
 - A8 (PR #8, 053e3b0): alinhamento de `BaseAIProvider.generate_conversation` com DeepSeek/Gemini, rejeitando conteúdo só de espaços e exigindo última mensagem do usuário; mapeamento de erros genéricos do DeepSeek por status HTTP igual ao Gemini, preservando os quatro erros específicos e com testes usando exceções reais do SDK.
+- A9 (PR #10, 886f765): normalização e validação de `provider_id` no `PricingRegistry`, seguindo `AvailabilityRegistry` e `LatencyRegistry`. Não texto levanta `TypeError`; vazio ou só espaços levanta `ValueError`. `register` grava e `get` consulta a chave com `.strip()`; `calculate` herda a validação pelo `get`, sem mudar a fórmula de custo; preço desconhecido válido continua retornando `None`.
 - Histórico: em 13/12/2026, a suíte completa na branch piloto-vibe-code, antes do merge, teve 760 testes aprovados, 13 ignorados (skipped) e 0 falhas. Essas áreas não foram modificadas pelos 8 commits da branch, e a ausência de ambiente de laboratório não representou validação operacional bem-sucedida delas.
 - A branch piloto-vibe-code consolida 8 commits: sete commits de correções pequenas e testes e o commit da documentação v0.10 (`399f7d2`). As sete tarefas são: validação de entrada dos roteadores de custo, latência e pontuação; divisão de mensagens do Telegram em fronteira de palavra; limpeza de metadados obsoletos do assistente; validação de entradas do cálculo de custo; e rejeição de `provider_id` só com espaços no executor de recuperação.
 - Histórico: em 13/12/2026, antes do merge, os oito commits estavam preparados para integração via Pull Request; foram integrados à main pelo PR #1 (merge commit 5fa3fdf) no mesmo dia.
@@ -236,7 +238,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 
 ## 7. Qualidade e validação
 
-**Última execução completa:** 798 testes aprovados, 13 ignorados (skipped) e 0 falhas em 17/12/2026, na main, após o PR #8 (squash commit 053e3b0). Os 13 testes ignorados continuam sendo operacionais/de integração de memória e do Identity Resolver, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução); a ausência de ambiente de laboratório não representa validação operacional bem-sucedida delas, e teste ignorado nunca conta como aprovado.
+**Última execução completa:** 816 testes aprovados, 13 ignorados (skipped) e 0 falhas em 17/12/2026, na main, após o PR #10 (squash commit 886f765). Os 13 testes ignorados continuam sendo operacionais/de integração de memória e do Identity Resolver, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução); a ausência de ambiente de laboratório não representa validação operacional bem-sucedida delas, e teste ignorado nunca conta como aprovado.
 
 **Marcos datados na main:**
 - 13/12/2026, após o PR #1 (merge commit 5fa3fdf): 760 aprovados, 13 ignorados, 0 falhas.
@@ -244,6 +246,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - 14/12/2026, após o PR #4 (A6, squash commit 680f904): 780 aprovados, 13 ignorados, 0 falhas.
 - 15/12/2026, após o PR #6 (A7, squash commit 077efe3): 784 aprovados, 13 ignorados, 0 falhas.
 - 17/12/2026, após o PR #8 (A8, squash commit 053e3b0): 798 aprovados, 13 ignorados, 0 falhas.
+- 17/12/2026, após o PR #10 (A9, squash commit 886f765): 816 aprovados, 13 ignorados, 0 falhas.
 
 **Execução anterior:** 760 testes aprovados, 13 ignorados (skipped) e 0 falhas em 13/12/2026, na branch piloto-vibe-code, antes do merge, em 9,26 segundos. Os 13 testes ignorados são operacionais/de integração de memória e do Identity Resolver, pulados porque `ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não estavam configuradas nesta execução; essas áreas não foram modificadas pelos 8 commits da branch, e a ausência de ambiente de laboratório não representa validação operacional bem-sucedida delas.
 
@@ -263,6 +266,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 - PR #6, em 15/12/2026, squash commit 077efe3: A7, consistência do `ModelRouter` (`select_by_cost` e `select_by_score`); suíte com 784 aprovados, 13 ignorados, 0 falhas.
 - PR #7, em 15/12/2026, squash commit 2d8d665: atualização desta documentação após a A7.
 - PR #8, em 17/12/2026, squash commit 053e3b0: A8, alinhamento do contrato de `BaseAIProvider.generate_conversation` e mapeamento de erros genéricos do DeepSeek; suíte com 798 aprovados, 13 ignorados, 0 falhas.
+- PR #9, em 17/12/2026, squash commit b71314b: atualização desta documentação após a A8 e da regra de commit/push do `AGENTS.md`.
+- PR #10, em 17/12/2026, squash commit 886f765: A9, normalização e validação de `provider_id` no `PricingRegistry`; suíte com 816 aprovados, 13 ignorados, 0 falhas.
 
 **Testes específicos do MemoryRepository:** 10 testes de integração e 1 teste operacional aprovados em 09/12/2026.
 
@@ -298,7 +303,7 @@ Os testes automatizados não substituem validações de serviços externos, audi
 **Fila aprovada em 14/12/2026:**
 - A7 concluída em 15/12/2026 pelo PR #6 (squash commit 077efe3).
 - A8 concluída em 17/12/2026 pelo PR #8 (squash commit 053e3b0).
-- A9.
+- A9 concluída em 17/12/2026 pelo PR #10 (squash commit 886f765).
 - A1: memórias ativas por dono e injeção no contexto.
 - A2: ciclo de autorização e captura governada.
 - D2 antes do app Android.
