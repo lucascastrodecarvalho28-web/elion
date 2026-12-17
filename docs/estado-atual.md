@@ -2,13 +2,13 @@
 
 **Versão:** 0.10
 **Data:** 17/12/2026
-**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados em laboratórios PostgreSQL locais nas rodadas anteriores registradas na seção 2.3; testes de rollback e limpeza do contexto transacional aprovados; conexão real com Telegram pendente; v0.10 na main desde 13/12/2026; branch piloto-vibe-code integrada pelo PR #1 (merge commit 5fa3fdf); AGENTS.md na main pelo PR #2 (merge commit a3e4ea6); A5 e A6 na main em 14/12/2026 pelos PR #3 (squash commit 3fa12e9) e PR #4 (squash commit 680f904); A7 na main em 15/12/2026 pelo PR #6 (squash commit 077efe3); A8 na main em 17/12/2026 pelo PR #8 (squash commit 053e3b0); A9 na main em 17/12/2026 pelo PR #10 (squash commit 886f765).
+**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados em laboratórios PostgreSQL locais nas rodadas anteriores registradas na seção 2.3; testes de rollback e limpeza do contexto transacional aprovados; conexão real com Telegram pendente; v0.10 na main desde 13/12/2026; branch piloto-vibe-code integrada pelo PR #1 (merge commit 5fa3fdf); AGENTS.md na main pelo PR #2 (merge commit a3e4ea6); A5 e A6 na main em 14/12/2026 pelos PR #3 (squash commit 3fa12e9) e PR #4 (squash commit 680f904); A7 na main em 15/12/2026 pelo PR #6 (squash commit 077efe3); A8 na main em 17/12/2026 pelo PR #8 (squash commit 053e3b0); A9 na main em 17/12/2026 pelo PR #10 (squash commit 886f765); A1 concluída em 17/12/2026 nas quatro etapas: A1.1 (PR #12, squash commit c4c6e7d), A1.2 (PR #13, squash commit fa9572a), A1.3 (PR #14, squash commit 6c3d933) e A1.4 (PR #15, squash commit 7b35e22); main em 7b35e22; suíte na main com 859 aprovados, 14 ignorados e 0 falhas; validação operacional de RLS da A1 pendente.
 
 ## 1. Situação geral
 
 O ELION possui núcleo conversacional, provedores intercambiáveis e interface Telegram implementada.
 
-A memória conversacional utiliza persistência SQLite. A Global Memory possui modelos, persistência de memórias, versões e fontes em PostgreSQL, com integração funcional do repositório validada em ambiente local de testes.
+A memória conversacional utiliza persistência SQLite. A Global Memory possui modelos, persistência de memórias, versões e fontes em PostgreSQL, com integração funcional do repositório validada em ambiente local de testes. A A1 integra a consulta de memórias ativas ao contexto do assistente e ao Telegram, com fallback sem memória quando a consulta falha ou não há repositório configurado; a validação operacional de RLS dessa consulta continua pendente.
 
 A conexão real com Telegram e a utilização de IA real pela interface ainda não foram validadas.
 
@@ -55,6 +55,16 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Estrutura de identidade dos usuários no Supabase.
 - Migrações de segurança e políticas RLS.
 - MemoryRepository validado em PostgreSQL real, em ambiente local de integração.
+- Consulta de memórias ativas por proprietário (`list_active_memories`), com versão atual, fontes, validade e exclusão de credenciais.
+- Injeção das memórias ativas no contexto do assistente como mensagem auxiliar separada, com limites iniciais de 5 memórias e 2000 caracteres.
+- Ligação com o Telegram pelo `owner_id` resolvido e criação condicional do repositório por `ELION_MEMORY_DATABASE_URL`.
+
+**A1 — memórias ativas no contexto (17/12/2026):**
+- A1.1 (PR #12, squash commit c4c6e7d): `list_active_memories(owner_id)` no `MemoryRepository`, filtrando `owner_id`, status `active`, validade (`valid_from` e `valid_until` com `now()`), exclusão de sensibilidade `credentials`, versão atual e fontes; ordenação por `updated_at DESC, memory_id`.
+- A1.2 (PR #13, squash commit fa9572a): bloco de memórias no `ContextAssembly` como mensagem `user` auxiliar separada, antes do histórico; limites iniciais de 5 memórias e 2000 caracteres; normalização de cada memória para uma linha; sem memória válida, a saída fica igual à anterior.
+- A1.3 (PR #14, squash commit 6c3d933): `ElionAssistant` recebe `memory_repository` opcional e `owner_id` opcional; `owner_id` separado de `user_id`; falha na consulta continua a conversa sem memória; memória não é salva no histórico SQLite.
+- A1.4 (PR #15, squash commit 7b35e22): Telegram passa o UUID resolvido como `owner_id`; `main_telegram.py` cria `MemoryRepository` somente quando `ELION_MEMORY_DATABASE_URL` está presente e não vazia; sem a variável, o assistente roda sem repositório de memória.
+- Validação: suíte na main com 859 aprovados, 14 ignorados e 0 falhas em 17/12/2026. Os 14 ignorados são operacionais/de integração sem URLs de laboratório; a validação operacional de RLS da A1 continua pendente. Não houve validação com Supabase remoto, Telegram real ou RLS operacional.
 
 **Validação do Memory Repository em 05/12/2026:**
 - PostgreSQL 17.12.
@@ -122,6 +132,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Restrição a conversas privadas.
 - Identificação telegram:<ID>.
 - Encaminhamento ao ElionAssistant.
+- Envio do UUID resolvido como `owner_id` ao assistente, separado do `user_id` da sessão.
+- Identidade não cadastrada ou falha no resolvedor continua sem chamar o assistente.
 - Divisão de respostas longas.
 - Processamento assíncrono serializado.
 
@@ -130,11 +142,12 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Seleção por ELION_PROVIDER.
 - Configuração de token e usuários autorizados.
 - Inicialização explícita do SQLite.
+- Criação condicional do `MemoryRepository` somente quando `ELION_MEMORY_DATABASE_URL` está presente e não vazia; sem a variável, o assistente roda sem repositório de memória.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
-- 816 testes aprovados, 13 ignorados (skipped) e 0 falhas na suíte completa em 17/12/2026, na main, após o PR #10 (squash commit 886f765).
-- Os 13 testes ignorados continuam sendo operacionais/de integração de memória e do Identity Resolver, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução). A ausência de ambiente de laboratório não representa validação operacional bem-sucedida dessas áreas, e teste ignorado nunca conta como aprovado.
+- 859 testes aprovados, 14 ignorados (skipped) e 0 falhas na suíte completa em 17/12/2026, na main, após o PR #15 (squash commit 7b35e22).
+- Os 14 testes ignorados continuam sendo operacionais/de integração de memória e do Identity Resolver, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução). Eles incluem o teste de integração de `list_active_memories` da A1.1. A ausência de ambiente de laboratório não representa validação operacional bem-sucedida dessas áreas, a validação operacional de RLS da A1 continua pendente, e teste ignorado nunca conta como aprovado.
 - Marcos datados da suíte na main:
   - 13/12/2026, após o PR #1 (merge commit 5fa3fdf), v0.10 na main: 760 aprovados, 13 ignorados, 0 falhas.
   - 14/12/2026, após o PR #3 (A5, squash commit 3fa12e9): 779 aprovados, 13 ignorados, 0 falhas.
@@ -142,11 +155,16 @@ As APIs reais ainda dependem de configuração e validação externa.
   - 15/12/2026, após o PR #6 (A7, squash commit 077efe3): 784 aprovados, 13 ignorados, 0 falhas.
   - 17/12/2026, após o PR #8 (A8, squash commit 053e3b0): 798 aprovados, 13 ignorados, 0 falhas.
   - 17/12/2026, após o PR #10 (A9, squash commit 886f765): 816 aprovados, 13 ignorados, 0 falhas.
+  - 17/12/2026, após o PR #12 (A1.1, squash commit c4c6e7d): 823 aprovados, 14 ignorados, 0 falhas.
+  - 17/12/2026, após o PR #13 (A1.2, squash commit fa9572a): 845 aprovados, 14 ignorados, 0 falhas.
+  - 17/12/2026, após o PR #14 (A1.3, squash commit 6c3d933): 856 aprovados, 14 ignorados, 0 falhas.
+  - 17/12/2026, após o PR #15 (A1.4, squash commit 7b35e22): 859 aprovados, 14 ignorados, 0 falhas.
 - A5 (PR #3, 3fa12e9): validação de `UUID` antes de abrir conexão no `MemoryRepository`.
 - A6 (PR #4, 680f904): `MemoryAuthorization` com status `PENDING` rejeita `confirmation_reference` preenchida.
 - A7 (PR #6, 077efe3): consistência do `ModelRouter`. `select_by_cost` pula provedores compatíveis sem preço cadastrado e escolhe o menor custo entre os preços conhecidos, mantendo `LookupError` quando nenhum provedor compatível tem preço. `select_by_score` consulta as capabilities pelo catálogo, usando `entry.capabilities`.
 - A8 (PR #8, 053e3b0): alinhamento de `BaseAIProvider.generate_conversation` com DeepSeek/Gemini, rejeitando conteúdo só de espaços e exigindo última mensagem do usuário; mapeamento de erros genéricos do DeepSeek por status HTTP igual ao Gemini, preservando os quatro erros específicos e com testes usando exceções reais do SDK.
 - A9 (PR #10, 886f765): normalização e validação de `provider_id` no `PricingRegistry`, seguindo `AvailabilityRegistry` e `LatencyRegistry`. Não texto levanta `TypeError`; vazio ou só espaços levanta `ValueError`. `register` grava e `get` consulta a chave com `.strip()`; `calculate` herda a validação pelo `get`, sem mudar a fórmula de custo; preço desconhecido válido continua retornando `None`.
+- A1 (PRs #12, #13, #14 e #15; squash commits c4c6e7d, fa9572a, 6c3d933 e 7b35e22): consulta de memórias ativas por proprietário no `MemoryRepository`, bloco de memórias no `ContextAssembly`, consulta e injeção no `ElionAssistant` e ligação com Telegram e inicialização. `owner_id` fica separado de `user_id`; memórias entram como mensagem auxiliar separada, com limites iniciais de 5 memórias e 2000 caracteres; falha na consulta continua a conversa sem memória; memórias vencidas, futuras ou de sensibilidade `credentials` ficam fora da consulta; o Telegram passa o UUID resolvido como `owner_id`; sem `ELION_MEMORY_DATABASE_URL`, o assistente roda sem repositório de memória.
 - Histórico: em 13/12/2026, a suíte completa na branch piloto-vibe-code, antes do merge, teve 760 testes aprovados, 13 ignorados (skipped) e 0 falhas. Essas áreas não foram modificadas pelos 8 commits da branch, e a ausência de ambiente de laboratório não representou validação operacional bem-sucedida delas.
 - A branch piloto-vibe-code consolida 8 commits: sete commits de correções pequenas e testes e o commit da documentação v0.10 (`399f7d2`). As sete tarefas são: validação de entrada dos roteadores de custo, latência e pontuação; divisão de mensagens do Telegram em fronteira de palavra; limpeza de metadados obsoletos do assistente; validação de entradas do cálculo de custo; e rejeição de `provider_id` só com espaços no executor de recuperação.
 - Histórico: em 13/12/2026, antes do merge, os oito commits estavam preparados para integração via Pull Request; foram integrados à main pelo PR #1 (merge commit 5fa3fdf) no mesmo dia.
@@ -172,6 +190,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - main_telegram.py
 - src/elion/core/
 - src/elion/interfaces/telegram.py
+- src/elion/core/context/assembly.py
 - src/elion/core/memory/
 - src/elion/core/memory/identity_resolver.py
 - supabase/migrations/20261112215828_create_elion_identity.sql
@@ -182,6 +201,9 @@ As APIs reais ainda dependem de configuração e validação externa.
 - supabase/drafts/secure_identity_resolver_review.sql
 - tests/test_telegram_interface.py
 - tests/test_telegram_startup.py
+- tests/test_telegram_memory_integration.py
+- tests/test_context_assembly.py
+- tests/test_assistant_memory.py
 - tests/test_memory_repository.py
 - tests/test_memory_repository_operational.py
 - tests/test_identity_resolver.py
@@ -210,12 +232,15 @@ As APIs reais ainda dependem de configuração e validação externa.
 - ELION_PROVIDER.
 - ELION_STORAGE_BACKEND.
 - ELION_DATABASE_PATH.
+- ELION_MEMORY_DATABASE_URL (opcional; sem ela, o assistente roda sem repositório de memória).
 
 ## 6. Limitações atuais
 - Conexão real com Telegram ainda não validada.
 - IA real pelo Telegram ainda não validada.
 - Processamento serializado devido a metadados mutáveis compartilhados.
 - Global Memory ainda em desenvolvimento.
+- A validação operacional de RLS da consulta de memórias ativas da A1 continua pendente; os testes de integração correspondentes foram ignorados sem as URLs de laboratório.
+- Sem `ELION_MEMORY_DATABASE_URL`, o assistente roda sem repositório de memória.
 - O `MemoryRepository` utiliza a conexão operacional dedicada por `ELION_MEMORY_DATABASE_URL`, com o login `elion_memory_login` e contexto de proprietário configurado por transação.
 - Os testes de integração separam operações administrativas de preparação e limpeza, realizadas por `ELION_OPERATIONAL_TEST_ADMIN_URL`, das operações executadas pelo repositório.
 - A validação local confirmou persistência, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, bloqueio de DELETE, bloqueio de transferência de propriedade e TLS ativo.
@@ -238,7 +263,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 
 ## 7. Qualidade e validação
 
-**Última execução completa:** 816 testes aprovados, 13 ignorados (skipped) e 0 falhas em 17/12/2026, na main, após o PR #10 (squash commit 886f765). Os 13 testes ignorados continuam sendo operacionais/de integração de memória e do Identity Resolver, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução); a ausência de ambiente de laboratório não representa validação operacional bem-sucedida delas, e teste ignorado nunca conta como aprovado.
+**Última execução completa:** 859 testes aprovados, 14 ignorados (skipped) e 0 falhas em 17/12/2026, na main, após o PR #15 (squash commit 7b35e22). Os 14 testes ignorados continuam sendo operacionais/de integração de memória e do Identity Resolver, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução); eles incluem o teste de integração de `list_active_memories` da A1.1. A ausência de ambiente de laboratório não representa validação operacional bem-sucedida delas, a validação operacional de RLS da A1 continua pendente, e teste ignorado nunca conta como aprovado.
 
 **Marcos datados na main:**
 - 13/12/2026, após o PR #1 (merge commit 5fa3fdf): 760 aprovados, 13 ignorados, 0 falhas.
@@ -247,6 +272,10 @@ As APIs reais ainda dependem de configuração e validação externa.
 - 15/12/2026, após o PR #6 (A7, squash commit 077efe3): 784 aprovados, 13 ignorados, 0 falhas.
 - 17/12/2026, após o PR #8 (A8, squash commit 053e3b0): 798 aprovados, 13 ignorados, 0 falhas.
 - 17/12/2026, após o PR #10 (A9, squash commit 886f765): 816 aprovados, 13 ignorados, 0 falhas.
+- 17/12/2026, após o PR #12 (A1.1, squash commit c4c6e7d): 823 aprovados, 14 ignorados, 0 falhas.
+- 17/12/2026, após o PR #13 (A1.2, squash commit fa9572a): 845 aprovados, 14 ignorados, 0 falhas.
+- 17/12/2026, após o PR #14 (A1.3, squash commit 6c3d933): 856 aprovados, 14 ignorados, 0 falhas.
+- 17/12/2026, após o PR #15 (A1.4, squash commit 7b35e22): 859 aprovados, 14 ignorados, 0 falhas.
 
 **Execução anterior:** 760 testes aprovados, 13 ignorados (skipped) e 0 falhas em 13/12/2026, na branch piloto-vibe-code, antes do merge, em 9,26 segundos. Os 13 testes ignorados são operacionais/de integração de memória e do Identity Resolver, pulados porque `ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não estavam configuradas nesta execução; essas áreas não foram modificadas pelos 8 commits da branch, e a ausência de ambiente de laboratório não representa validação operacional bem-sucedida delas.
 
@@ -268,6 +297,11 @@ As APIs reais ainda dependem de configuração e validação externa.
 - PR #8, em 17/12/2026, squash commit 053e3b0: A8, alinhamento do contrato de `BaseAIProvider.generate_conversation` e mapeamento de erros genéricos do DeepSeek; suíte com 798 aprovados, 13 ignorados, 0 falhas.
 - PR #9, em 17/12/2026, squash commit b71314b: atualização desta documentação após a A8 e da regra de commit/push do `AGENTS.md`.
 - PR #10, em 17/12/2026, squash commit 886f765: A9, normalização e validação de `provider_id` no `PricingRegistry`; suíte com 816 aprovados, 13 ignorados, 0 falhas.
+- PR #11, em 17/12/2026, squash commit 6baca6f: atualização desta documentação após a A9.
+- PR #12, em 17/12/2026, squash commit c4c6e7d: A1.1, consulta de memórias ativas no `MemoryRepository`; suíte com 823 aprovados, 14 ignorados, 0 falhas.
+- PR #13, em 17/12/2026, squash commit fa9572a: A1.2, bloco de memórias no `ContextAssembly`; suíte com 845 aprovados, 14 ignorados, 0 falhas.
+- PR #14, em 17/12/2026, squash commit 6c3d933: A1.3, consulta e injeção de memórias no `ElionAssistant`; suíte com 856 aprovados, 14 ignorados, 0 falhas.
+- PR #15, em 17/12/2026, squash commit 7b35e22: A1.4, ligação com Telegram e inicialização; suíte com 859 aprovados, 14 ignorados, 0 falhas.
 
 **Testes específicos do MemoryRepository:** 10 testes de integração e 1 teste operacional aprovados em 09/12/2026.
 
@@ -300,13 +334,15 @@ Os testes automatizados não substituem validações de serviços externos, audi
 5. Validar a conexão real com Telegram e um provedor de IA.
 6. Evoluir a integração do Pense Bem e das automações.
 
-**Fila aprovada em 14/12/2026:**
+**Fila após a A1 (17/12/2026):**
 - A7 concluída em 15/12/2026 pelo PR #6 (squash commit 077efe3).
 - A8 concluída em 17/12/2026 pelo PR #8 (squash commit 053e3b0).
 - A9 concluída em 17/12/2026 pelo PR #10 (squash commit 886f765).
-- A1: memórias ativas por dono e injeção no contexto.
-- A2: ciclo de autorização e captura governada.
-- D2 antes do app Android.
+- A1 concluída em 17/12/2026 nas quatro etapas: A1.1 (PR #12, squash commit c4c6e7d), A1.2 (PR #13, squash commit fa9572a), A1.3 (PR #14, squash commit 6c3d933) e A1.4 (PR #15, squash commit 7b35e22).
+- A2: autorização e captura governada de memórias.
+- Depois: Supabase remoto com backup `pg_dump` próprio.
+- Telegram real.
+- D2: estado mutável compartilhado antes do app Android.
 
 **Evidência complementar sobre associação de roles em 05/12/2026:**
 - `elion_audit_login` foi utilizado no laboratório de auditoria; não foram encontradas referências à conta em `src/`, `tests/` ou `supabase/`.
