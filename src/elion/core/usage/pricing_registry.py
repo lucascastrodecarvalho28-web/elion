@@ -8,19 +8,28 @@ class PricingRegistry:
     def __init__(self):
         self._prices: dict[str, ProviderPricing] = {}
 
+    @staticmethod
+    def _validate_provider_id(provider_id: str) -> None:
+        if not isinstance(provider_id, str):
+            raise TypeError("provider_id precisa ser um texto.")
+
+        if not provider_id.strip():
+            raise ValueError("provider_id não pode ser vazio.")
+
     def register(self, provider_id: str, pricing: ProviderPricing) -> None:
         """Cadastra ou atualiza o preço de um modelo."""
-        if not isinstance(provider_id, str) or not provider_id.strip():
-            raise ValueError("O identificador do provider não pode ser vazio.")
+        self._validate_provider_id(provider_id)
 
         if not isinstance(pricing, ProviderPricing):
             raise TypeError("pricing precisa ser um ProviderPricing.")
 
-        self._prices[provider_id] = pricing
+        self._prices[provider_id.strip()] = pricing
 
     def get(self, provider_id: str) -> ProviderPricing | None:
         """Consulta o preço cadastrado para um modelo."""
-        return self._prices.get(provider_id)
+        self._validate_provider_id(provider_id)
+
+        return self._prices.get(provider_id.strip())
 
     def calculate(self, provider_id: str, usage: TokenUsage) -> float | None:
         """Calcula o custo ou retorna None quando não há preço cadastrado."""
