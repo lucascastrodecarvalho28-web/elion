@@ -4,11 +4,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import pytest
+import httpx
 
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import elion.core.providers.deepseek as deepseek_module
+from openai import (
+    APIError,
+    APIStatusError,
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    RateLimitError,
+)
 
 from elion.core.providers.deepseek import DeepSeekAIProvider
 from elion.core.errors import (
@@ -28,25 +36,84 @@ def provider():
             yield DeepSeekAIProvider()
 
 
+def test_mapeia_authentication_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = AuthenticationError(
+        "Erro simulado",
+        response=httpx.Response(401, request=request),
+        body=None,
+    )
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderAuthenticationError):
+        provider.generate_response("Olá, ELION!")
+
+
+def test_mapeia_rate_limit_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = RateLimitError(
+        "Erro simulado",
+        response=httpx.Response(429, request=request),
+        body=None,
+    )
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderRateLimitError):
+        provider.generate_response("Olá, ELION!")
+
+
+def test_mapeia_api_timeout_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = APITimeoutError(request=request)
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderTimeoutError):
+        provider.generate_response("Olá, ELION!")
+
+
+def test_mapeia_api_connection_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = APIConnectionError(request=request)
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderConnectionError):
+        provider.generate_response("Olá, ELION!")
+
+
 @pytest.mark.parametrize(
-    "exception_name, expected_error",
+    "status, expected_error",
     [
-        ("AuthenticationError", ProviderAuthenticationError),
-        ("APIConnectionError", ProviderConnectionError),
-        ("APITimeoutError", ProviderTimeoutError),
-        ("RateLimitError", ProviderRateLimitError),
+        (400, ProviderResponseError),
+        (401, ProviderAuthenticationError),
+        (403, ProviderAuthenticationError),
+        (404, ProviderResponseError),
+        (408, ProviderTimeoutError),
+        (429, ProviderRateLimitError),
+        (500, ProviderConnectionError),
+        (503, ProviderConnectionError),
+        (504, ProviderTimeoutError),
     ],
 )
-def test_mapeia_erros_da_api(provider, exception_name, expected_error):
-    fake_error = type("FakeAPIError", (Exception,), {})
+def test_mapeia_erros_http_genericos(provider, status, expected_error):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = APIStatusError(
+        "Erro simulado",
+        response=httpx.Response(status, request=request),
+        body=None,
+    )
+    provider.client.chat.completions.create.side_effect = error
 
-    with patch.object(deepseek_module, exception_name, fake_error):
-        provider.client.chat.completions.create.side_effect = fake_error(
-            "Erro simulado"
-        )
+    with pytest.raises(expected_error):
+        provider.generate_response("Olá, ELION!")
 
-        with pytest.raises(expected_error):
-            provider.generate_response("Olá, ELION!")
+
+def test_mapeia_api_error_generico(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = APIError("Erro simulado", request=request, body=None)
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderResponseError):
+        provider.generate_response("Olá, ELION!")
 
 
 def test_rejeita_resposta_sem_choices(provider):
