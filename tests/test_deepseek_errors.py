@@ -9,9 +9,14 @@ import httpx
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from openai import APIError, APIStatusError
-
-import elion.core.providers.deepseek as deepseek_module
+from openai import (
+    APIError,
+    APIStatusError,
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    RateLimitError,
+)
 
 from elion.core.providers.deepseek import DeepSeekAIProvider
 from elion.core.errors import (
@@ -31,25 +36,48 @@ def provider():
             yield DeepSeekAIProvider()
 
 
-@pytest.mark.parametrize(
-    "exception_name, expected_error",
-    [
-        ("AuthenticationError", ProviderAuthenticationError),
-        ("APIConnectionError", ProviderConnectionError),
-        ("APITimeoutError", ProviderTimeoutError),
-        ("RateLimitError", ProviderRateLimitError),
-    ],
-)
-def test_mapeia_erros_da_api(provider, exception_name, expected_error):
-    fake_error = type("FakeAPIError", (Exception,), {})
+def test_mapeia_authentication_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = AuthenticationError(
+        "Erro simulado",
+        response=httpx.Response(401, request=request),
+        body=None,
+    )
+    provider.client.chat.completions.create.side_effect = error
 
-    with patch.object(deepseek_module, exception_name, fake_error):
-        provider.client.chat.completions.create.side_effect = fake_error(
-            "Erro simulado"
-        )
+    with pytest.raises(ProviderAuthenticationError):
+        provider.generate_response("Olá, ELION!")
 
-        with pytest.raises(expected_error):
-            provider.generate_response("Olá, ELION!")
+
+def test_mapeia_rate_limit_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = RateLimitError(
+        "Erro simulado",
+        response=httpx.Response(429, request=request),
+        body=None,
+    )
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderRateLimitError):
+        provider.generate_response("Olá, ELION!")
+
+
+def test_mapeia_api_timeout_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = APITimeoutError(request=request)
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderTimeoutError):
+        provider.generate_response("Olá, ELION!")
+
+
+def test_mapeia_api_connection_error_real(provider):
+    request = httpx.Request("POST", "https://api.deepseek.com")
+    error = APIConnectionError(request=request)
+    provider.client.chat.completions.create.side_effect = error
+
+    with pytest.raises(ProviderConnectionError):
+        provider.generate_response("Olá, ELION!")
 
 
 @pytest.mark.parametrize(
