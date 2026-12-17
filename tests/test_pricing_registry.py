@@ -76,3 +76,91 @@ def test_rejeita_preco_invalido():
 
     with pytest.raises(TypeError):
         registry.register("provider:modelo", "preco-invalido")
+
+
+def test_cadastra_com_espacos_e_consulta_sem_espacos():
+    registry = PricingRegistry()
+    pricing = ProviderPricing(1.0, 2.0)
+
+    registry.register(" deepseek:modelo ", pricing)
+
+    assert registry.get("deepseek:modelo") == pricing
+
+
+def test_consulta_com_espacos_preco_cadastrado_sem_espacos():
+    registry = PricingRegistry()
+    pricing = ProviderPricing(1.0, 2.0)
+
+    registry.register("deepseek:modelo", pricing)
+
+    assert registry.get(" deepseek:modelo ") == pricing
+
+
+def test_calcula_custo_com_espacos_nas_pontas():
+    registry = PricingRegistry()
+    registry.register(
+        "deepseek:modelo",
+        ProviderPricing(1.32, 3.96),
+    )
+
+    usage = TokenUsage(1_000_000, 500_000)
+    resultado = registry.calculate(" deepseek:modelo ", usage)
+
+    assert resultado == pytest.approx(3.30)
+
+
+def test_register_rejeita_identificador_so_com_espacos():
+    registry = PricingRegistry()
+
+    with pytest.raises(ValueError):
+        registry.register("   ", ProviderPricing(1.0, 2.0))
+
+
+@pytest.mark.parametrize("provider_id", [None, 123, ["deepseek:modelo"]])
+def test_register_rejeita_identificador_que_nao_e_texto(provider_id):
+    registry = PricingRegistry()
+
+    with pytest.raises(TypeError):
+        registry.register(provider_id, ProviderPricing(1.0, 2.0))
+
+
+@pytest.mark.parametrize("provider_id", ["", "   "])
+def test_get_rejeita_identificador_vazio_ou_so_com_espacos(provider_id):
+    registry = PricingRegistry()
+
+    with pytest.raises(ValueError):
+        registry.get(provider_id)
+
+
+@pytest.mark.parametrize("provider_id", ["", "   "])
+def test_calculate_rejeita_identificador_vazio_ou_so_com_espacos(provider_id):
+    registry = PricingRegistry()
+    usage = TokenUsage(100, 50)
+
+    with pytest.raises(ValueError):
+        registry.calculate(provider_id, usage)
+
+
+@pytest.mark.parametrize("provider_id", [None, 123, ["deepseek:modelo"]])
+def test_get_rejeita_identificador_que_nao_e_texto(provider_id):
+    registry = PricingRegistry()
+
+    with pytest.raises(TypeError):
+        registry.get(provider_id)
+
+
+@pytest.mark.parametrize("provider_id", [None, 123, ["deepseek:modelo"]])
+def test_calculate_rejeita_identificador_que_nao_e_texto(provider_id):
+    registry = PricingRegistry()
+    usage = TokenUsage(100, 50)
+
+    with pytest.raises(TypeError):
+        registry.calculate(provider_id, usage)
+
+
+def test_preco_desconhecido_valido_continua_retornando_none():
+    registry = PricingRegistry()
+    usage = TokenUsage(100_000, 50_000)
+
+    assert registry.get("provider:desconhecido") is None
+    assert registry.calculate("provider:desconhecido", usage) is None
