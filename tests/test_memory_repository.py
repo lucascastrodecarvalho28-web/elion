@@ -566,7 +566,7 @@ def make_active_memory_data():
     return memory, version
 
 
-def make_active_memory_row(memory, version):
+def make_active_memory_row(memory, version, source_id=None):
     return (
         memory.memory_id,
         memory.owner_id,
@@ -586,6 +586,7 @@ def make_active_memory_row(memory, version):
         version.confidence,
         version.previous_version_id,
         version.created_at,
+        source_id,
     )
 
 
@@ -627,7 +628,9 @@ def test_list_active_memories_applies_owner_context_and_filters():
     assert "(m.valid_until IS NULL OR m.valid_until > now())" in sql
     assert "v.version_id = m.current_version_id" in sql
     assert "v.owner_id = m.owner_id" in sql
-    assert "ORDER BY m.updated_at DESC, m.memory_id" in sql
+    assert "LEFT JOIN elion.memory_version_sources vs" in sql
+    assert "vs.owner_id = m.owner_id" in sql
+    assert "ORDER BY m.updated_at DESC, m.memory_id, vs.source_id" in sql
     assert params == (memory.owner_id,)
     assert len(result) == 1
 
@@ -660,6 +663,29 @@ def test_list_active_memories_maps_rows_to_memory_and_current_version():
     assert loaded_version.version_id == loaded_memory.current_version_id
     assert loaded_version.version_number == 2
     assert loaded_version.source_ids == ()
+
+
+def test_list_active_memories_loads_source_ids_without_duplicating_memory():
+    memory, version = make_active_memory_data()
+    first_source_id = uuid4()
+    second_source_id = uuid4()
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchall.return_value = [
+        make_active_memory_row(memory, version, first_source_id),
+        make_active_memory_row(memory, version, second_source_id),
+    ]
+
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+    result = repository.list_active_memories(memory.owner_id)
+
+    assert len(result) == 1
+    loaded_memory, loaded_version = result[0]
+    assert loaded_memory == memory
+    assert loaded_version.version_id == memory.current_version_id
+    assert loaded_version.source_ids == (first_source_id, second_source_id)
 
 
 def test_list_active_memories_returns_empty_list_when_no_rows():

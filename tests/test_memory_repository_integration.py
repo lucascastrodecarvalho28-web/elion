@@ -1411,6 +1411,7 @@ def test_list_active_memories_in_real_postgres():
         valid_from=None,
         valid_until=None,
         content="Memória ativa.",
+        source_ids=(),
     ):
         memory_id = uuid4()
         version_id = uuid4()
@@ -1431,6 +1432,7 @@ def test_list_active_memories_in_real_postgres():
             version_number=1,
             content=content,
             confidence=0.95,
+            source_ids=source_ids,
         )
         return memory, version
 
@@ -1443,10 +1445,28 @@ def test_list_active_memories_in_real_postgres():
     try:
         repository = MemoryRepository()
 
-        active_memory, active_version = build_memory(
-            owner_a, content="Memória ativa válida."
+        first_source = MemorySource(
+            owner_id=owner_a,
+            source_type=SourceType.USER_INSTRUCTION,
+            source_reference="integration-test-active-1",
+            source_id=uuid4(),
         )
-        repository.save_memory(active_memory, active_version)
+        second_source = MemorySource(
+            owner_id=owner_a,
+            source_type=SourceType.USER_INSTRUCTION,
+            source_reference="integration-test-active-2",
+            source_id=uuid4(),
+        )
+        active_memory, active_version = build_memory(
+            owner_a,
+            content="Memória ativa válida.",
+            source_ids=(first_source.source_id, second_source.source_id),
+        )
+        repository.save_memory(
+            active_memory,
+            active_version,
+            [first_source, second_source],
+        )
 
         excluded = [
             build_memory(owner_a, status=MemoryStatus.PENDING),
@@ -1465,8 +1485,21 @@ def test_list_active_memories_in_real_postgres():
         for memory, version in excluded:
             repository.save_memory(memory, version)
 
-        other_owner_memory, other_owner_version = build_memory(owner_b)
-        repository.save_memory(other_owner_memory, other_owner_version)
+        other_owner_source = MemorySource(
+            owner_id=owner_b,
+            source_type=SourceType.USER_INSTRUCTION,
+            source_reference="integration-test-other-owner",
+            source_id=uuid4(),
+        )
+        other_owner_memory, other_owner_version = build_memory(
+            owner_b,
+            source_ids=(other_owner_source.source_id,),
+        )
+        repository.save_memory(
+            other_owner_memory,
+            other_owner_version,
+            [other_owner_source],
+        )
 
         updated_memory, first_version = build_memory(
             owner_a, content="Versão antiga."
@@ -1496,8 +1529,16 @@ def test_list_active_memories_in_real_postgres():
             active_memory.memory_id,
             updated_memory.memory_id,
         }
-        assert by_memory_id[active_memory.memory_id][1].content == (
-            "Memória ativa válida."
+        _, active_loaded_version = by_memory_id[active_memory.memory_id]
+        assert active_loaded_version.content == "Memória ativa válida."
+        assert set(active_loaded_version.source_ids) == {
+            first_source.source_id,
+            second_source.source_id,
+        }
+        assert len(active_loaded_version.source_ids) == 2
+        assert (
+            other_owner_source.source_id
+            not in active_loaded_version.source_ids
         )
         assert by_memory_id[updated_memory.memory_id][1].version_id == (
             second_version.version_id
@@ -1513,6 +1554,9 @@ def test_list_active_memories_in_real_postgres():
         assert [
             memory.memory_id for memory, _ in other_results
         ] == [other_owner_memory.memory_id]
+        assert other_results[0][1].source_ids == (
+            other_owner_source.source_id,
+        )
     finally:
         with psycopg.connect(admin_url) as connection:
             connection.execute(
