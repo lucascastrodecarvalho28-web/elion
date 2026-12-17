@@ -289,6 +289,74 @@ class MemoryRepository:
 
         return memory, version, sources
 
+    def list_active_memories(self, owner_id):
+        """Lista memórias ativas e válidas do proprietário."""
+        self._validate_uuid(owner_id, "owner_id")
+
+        from elion.core.memory.enums import (
+            InformationNature,
+            MemoryCategory,
+            MemoryStatus,
+            SensitivityLevel,
+        )
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        m.memory_id, m.owner_id, m.category, m.nature,
+                        m.sensitivity, m.status, m.current_version_id,
+                        m.created_at, m.updated_at, m.valid_from,
+                        m.valid_until,
+                        v.version_id, v.memory_id, v.version_number,
+                        v.content, v.confidence, v.previous_version_id,
+                        v.created_at
+                    FROM elion.memories m
+                    JOIN elion.memory_versions v
+                      ON v.version_id = m.current_version_id
+                     AND v.memory_id = m.memory_id
+                     AND v.owner_id = m.owner_id
+                    WHERE m.owner_id = %s
+                      AND m.status = 'active'
+                      AND m.sensitivity <> 'credentials'
+                      AND (m.valid_from IS NULL OR m.valid_from <= now())
+                      AND (m.valid_until IS NULL OR m.valid_until > now())
+                    ORDER BY m.updated_at DESC, m.memory_id
+                    """,
+                    (owner_id,),
+                )
+                rows = cursor.fetchall()
+
+        return [
+            (
+                Memory(
+                    memory_id=row[0],
+                    owner_id=row[1],
+                    category=MemoryCategory(row[2]),
+                    nature=InformationNature(row[3]),
+                    sensitivity=SensitivityLevel(row[4]),
+                    status=MemoryStatus(row[5]),
+                    current_version_id=row[6],
+                    created_at=row[7],
+                    updated_at=row[8],
+                    valid_from=row[9],
+                    valid_until=row[10],
+                ),
+                MemoryVersion(
+                    version_id=row[11],
+                    memory_id=row[12],
+                    version_number=row[13],
+                    content=row[14],
+                    confidence=row[15],
+                    previous_version_id=row[16],
+                    created_at=row[17],
+                ),
+            )
+            for row in rows
+        ]
+
     def add_version(
         self,
         memory_id,

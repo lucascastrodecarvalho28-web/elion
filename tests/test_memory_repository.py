@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -6,6 +6,7 @@ import pytest
 from elion.core.memory.enums import (
     InformationNature,
     MemoryCategory,
+    MemoryStatus,
     SensitivityLevel,
     SourceType,
 )
@@ -537,3 +538,137 @@ def test_get_memory_version_rejects_invalid_uuids_without_opening_connection(
         repository.get_memory_version(uuid4(), uuid4(), invalid_id)
 
     factory.assert_not_called()
+
+
+def make_active_memory_data():
+    owner_id = uuid4()
+    memory_id = uuid4()
+    version_id = uuid4()
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        status=MemoryStatus.ACTIVE,
+        current_version_id=version_id,
+        memory_id=memory_id,
+    )
+
+    version = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_id,
+        version_number=1,
+        content="Prefere respostas objetivas.",
+        confidence=0.95,
+    )
+
+    return memory, version
+
+
+def make_active_memory_row(memory, version):
+    return (
+        memory.memory_id,
+        memory.owner_id,
+        memory.category.value,
+        memory.nature.value,
+        memory.sensitivity.value,
+        memory.status.value,
+        memory.current_version_id,
+        memory.created_at,
+        memory.updated_at,
+        memory.valid_from,
+        memory.valid_until,
+        version.version_id,
+        version.memory_id,
+        version.version_number,
+        version.content,
+        version.confidence,
+        version.previous_version_id,
+        version.created_at,
+    )
+
+
+@pytest.mark.parametrize("invalid_id", ["invalido", "", 123, None])
+def test_list_active_memories_rejects_invalid_owner_id_without_opening_connection(
+    invalid_id,
+):
+    factory = Mock()
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(TypeError, match="owner_id precisa ser um UUID"):
+        repository.list_active_memories(invalid_id)
+
+    factory.assert_not_called()
+
+
+def test_list_active_memories_applies_owner_context_and_filters():
+    memory, version = make_active_memory_data()
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchall.return_value = [make_active_memory_row(memory, version)]
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with patch(
+        "elion.core.memory.repository.set_memory_backend_context"
+    ) as set_context:
+        result = repository.list_active_memories(memory.owner_id)
+
+    factory.assert_called_once()
+    set_context.assert_called_once_with(connection, memory.owner_id)
+    cursor.execute.assert_called_once()
+    sql, params = cursor.execute.call_args.args
+    assert "m.owner_id = %s" in sql
+    assert "m.status = 'active'" in sql
+    assert "m.sensitivity <> 'credentials'" in sql
+    assert "(m.valid_from IS NULL OR m.valid_from <= now())" in sql
+    assert "(m.valid_until IS NULL OR m.valid_until > now())" in sql
+    assert "v.version_id = m.current_version_id" in sql
+    assert "v.owner_id = m.owner_id" in sql
+    assert "ORDER BY m.updated_at DESC, m.memory_id" in sql
+    assert params == (memory.owner_id,)
+    assert len(result) == 1
+
+
+def test_list_active_memories_maps_rows_to_memory_and_current_version():
+    memory, _ = make_active_memory_data()
+    current_version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_id=memory.current_version_id,
+        version_number=2,
+        content="Versão atual da memória.",
+        confidence=0.98,
+        previous_version_id=uuid4(),
+    )
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchall.return_value = [
+        make_active_memory_row(memory, current_version)
+    ]
+
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+    result = repository.list_active_memories(memory.owner_id)
+
+    assert len(result) == 1
+    loaded_memory, loaded_version = result[0]
+    assert loaded_memory == memory
+    assert loaded_version == current_version
+    assert loaded_version.version_id == loaded_memory.current_version_id
+    assert loaded_version.version_number == 2
+    assert loaded_version.source_ids == ()
+
+
+def test_list_active_memories_returns_empty_list_when_no_rows():
+    connection = make_connection()
+    connection.cursor.return_value.fetchall.return_value = []
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+    result = repository.list_active_memories(uuid4())
+
+    assert result == []
+    factory.assert_called_once()
