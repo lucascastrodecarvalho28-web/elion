@@ -3,6 +3,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from elion.core.memory.enums import MemoryStatus, SensitivityLevel
 from elion.core.memory.models import Memory
 from elion.core.memory.postgres_client import create_memory_backend_connection
 from elion.core.memory.postgres_context import set_memory_backend_context
@@ -42,6 +43,16 @@ class MemoryRepository:
 
         if not isinstance(memory, Memory):
             raise TypeError("memory precisa ser Memory.")
+
+        if memory.status != MemoryStatus.PENDING:
+            raise ValueError(
+                "A memória nova precisa ter status pending."
+            )
+
+        if memory.sensitivity == SensitivityLevel.CREDENTIALS:
+            raise ValueError(
+                "A memória nova não pode ter sensibilidade credentials."
+            )
 
         if not isinstance(version, MemoryVersion):
             raise TypeError("version precisa ser MemoryVersion.")
