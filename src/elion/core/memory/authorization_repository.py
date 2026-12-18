@@ -1,4 +1,6 @@
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from psycopg import Connection
@@ -90,16 +92,216 @@ class MemoryAuthorizationRepository:
                     ),
                 )
 
-    def get_authorization(
-        self,
-        authorization_id: UUID,
-        owner_id: UUID,
-    ) -> MemoryAuthorization | None:
+    @staticmethod
+    def _validate_ids(authorization_id, owner_id) -> None:
         if not isinstance(authorization_id, UUID):
             raise TypeError("authorization_id must be a UUID")
 
         if not isinstance(owner_id, UUID):
             raise TypeError("owner_id must be a UUID")
+
+    @staticmethod
+    def _validate_confirmation_reference(confirmation_reference) -> None:
+        if (
+            not isinstance(confirmation_reference, str)
+            or not confirmation_reference.strip()
+        ):
+            raise ValueError("confirmation_reference não pode ser vazia.")
+
+    def _load_pending(
+        self,
+        cursor,
+        authorization_id: UUID,
+        owner_id: UUID,
+    ) -> MemoryAuthorization:
+        cursor.execute(
+            """
+            SELECT
+                owner_id,
+                resource_id,
+                operation,
+                authorization_id,
+                status,
+                confirmation_reference,
+                created_at,
+                granted_at,
+                denied_at,
+                revoked_at,
+                expires_at
+            FROM elion.memory_authorizations
+            WHERE authorization_id = %s
+              AND owner_id = %s
+            """,
+            (authorization_id, owner_id),
+        )
+        row = cursor.fetchone()
+
+        if row is None:
+            raise ValueError(
+                "Autorização não encontrada para este proprietário."
+            )
+
+        authorization = self._from_row(row)
+
+        if authorization.status != AuthorizationStatus.PENDING:
+            raise ValueError(
+                "A autorização precisa estar pendente para esta transição."
+            )
+
+        return authorization
+
+    @staticmethod
+    def _ensure_pending_row_updated(cursor) -> None:
+        if cursor.rowcount != 1:
+            raise ValueError(
+                "A autorização pendente não foi encontrada para atualização."
+            )
+
+    def grant_authorization(
+        self,
+        authorization_id: UUID,
+        owner_id: UUID,
+        confirmation_reference: str,
+    ) -> MemoryAuthorization:
+        self._validate_ids(authorization_id, owner_id)
+        self._validate_confirmation_reference(confirmation_reference)
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+
+            with connection.cursor() as cursor:
+                authorization = self._load_pending(
+                    cursor, authorization_id, owner_id
+                )
+                transitioned = replace(
+                    authorization,
+                    status=AuthorizationStatus.GRANTED,
+                    confirmation_reference=confirmation_reference,
+                    granted_at=datetime.now(timezone.utc),
+                )
+                cursor.execute(
+                    """
+                    UPDATE elion.memory_authorizations
+                    SET status = %s,
+                        confirmation_reference = %s,
+                        granted_at = %s
+                    WHERE authorization_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (
+                        transitioned.status.value,
+                        transitioned.confirmation_reference,
+                        transitioned.granted_at,
+                        authorization_id,
+                        owner_id,
+                    ),
+                )
+                self._ensure_pending_row_updated(cursor)
+
+        return transitioned
+
+    def deny_authorization(
+        self,
+        authorization_id: UUID,
+        owner_id: UUID,
+        confirmation_reference: str,
+    ) -> MemoryAuthorization:
+        self._validate_ids(authorization_id, owner_id)
+        self._validate_confirmation_reference(confirmation_reference)
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+
+            with connection.cursor() as cursor:
+                authorization = self._load_pending(
+                    cursor, authorization_id, owner_id
+                )
+                transitioned = replace(
+                    authorization,
+                    status=AuthorizationStatus.DENIED,
+                    confirmation_reference=confirmation_reference,
+                    denied_at=datetime.now(timezone.utc),
+                )
+                cursor.execute(
+                    """
+                    UPDATE elion.memory_authorizations
+                    SET status = %s,
+                        confirmation_reference = %s,
+                        denied_at = %s
+                    WHERE authorization_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (
+                        transitioned.status.value,
+                        transitioned.confirmation_reference,
+                        transitioned.denied_at,
+                        authorization_id,
+                        owner_id,
+                    ),
+                )
+                self._ensure_pending_row_updated(cursor)
+
+        return transitioned
+
+    def expire_authorization(
+        self,
+        authorization_id: UUID,
+        owner_id: UUID,
+        expires_at: datetime | None = None,
+    ) -> MemoryAuthorization:
+        self._validate_ids(authorization_id, owner_id)
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+
+            with connection.cursor() as cursor:
+                authorization = self._load_pending(
+                    cursor, authorization_id, owner_id
+                )
+                if expires_at is None:
+                    default_expires_at = datetime.now(timezone.utc)
+                    if default_expires_at <= authorization.created_at:
+                        default_expires_at = (
+                            authorization.created_at
+                            + timedelta(microseconds=1)
+                        )
+                    expires_at_value = default_expires_at
+                else:
+                    expires_at_value = expires_at
+
+                transitioned = replace(
+                    authorization,
+                    status=AuthorizationStatus.EXPIRED,
+                    expires_at=expires_at_value,
+                )
+                cursor.execute(
+                    """
+                    UPDATE elion.memory_authorizations
+                    SET status = %s,
+                        expires_at = %s
+                    WHERE authorization_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (
+                        transitioned.status.value,
+                        transitioned.expires_at,
+                        authorization_id,
+                        owner_id,
+                    ),
+                )
+                self._ensure_pending_row_updated(cursor)
+
+        return transitioned
+
+    def get_authorization(
+        self,
+        authorization_id: UUID,
+        owner_id: UUID,
+    ) -> MemoryAuthorization | None:
+        self._validate_ids(authorization_id, owner_id)
 
         with self.connection_factory() as connection:
             self._set_user_context(connection, owner_id)
