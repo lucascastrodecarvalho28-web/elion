@@ -101,6 +101,13 @@ def assert_no_residue(admin_url, owner_ids):
         assert count == 0, f"Resíduo em elion_users: {count}"
 
 
+def cleanup_and_check_residue(admin_url, owner_ids):
+    try:
+        cleanup_owners(admin_url, owner_ids)
+    finally:
+        assert_no_residue(admin_url, owner_ids)
+
+
 def make_source(owner_id):
     return MemorySource(
         owner_id=owner_id,
@@ -180,8 +187,7 @@ def test_proposal_is_pending_and_not_listed_as_active():
         assert row == ("pending",)
         assert version_count == 1
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_credentials_is_rejected_without_saving():
@@ -250,8 +256,7 @@ def test_credentials_is_rejected_without_saving():
             "memory_authorizations": 0,
         }
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_authorization_transitions_and_checks_in_real_postgres():
@@ -361,8 +366,7 @@ def test_authorization_transitions_and_checks_in_real_postgres():
             ).fetchone()[0]
         assert status == "pending"
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_authorization_isolation_by_owner_in_real_postgres():
@@ -413,8 +417,7 @@ def test_authorization_isolation_by_owner_in_real_postgres():
             ).fetchone()[0]
         assert status == "pending"
     finally:
-        cleanup_owners(admin_url, [owner_a, owner_b])
-        assert_no_residue(admin_url, [owner_a, owner_b])
+        cleanup_and_check_residue(admin_url, [owner_a, owner_b])
 
 
 def test_activate_memory_with_granted_authorization():
@@ -450,8 +453,7 @@ def test_activate_memory_with_granted_authorization():
             proposal.memory_id
         ]
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_activate_memory_rejects_authorization_from_another_owner():
@@ -485,8 +487,7 @@ def test_activate_memory_rejects_authorization_from_another_owner():
         assert loaded[0].status == MemoryStatus.PENDING
         assert memory_repository.list_active_memories(owner_a) == []
     finally:
-        cleanup_owners(admin_url, [owner_a, owner_b])
-        assert_no_residue(admin_url, [owner_a, owner_b])
+        cleanup_and_check_residue(admin_url, [owner_a, owner_b])
 
 
 def test_activate_memory_rejects_authorization_for_different_resource():
@@ -519,8 +520,7 @@ def test_activate_memory_rejects_authorization_for_different_resource():
         assert loaded[0].status == MemoryStatus.PENDING
         assert memory_repository.list_active_memories(owner_id) == []
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_activate_memory_rejects_authorization_for_different_operation():
@@ -554,8 +554,7 @@ def test_activate_memory_rejects_authorization_for_different_operation():
         assert loaded[0].status == MemoryStatus.PENDING
         assert memory_repository.list_active_memories(owner_id) == []
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_activate_memory_rejects_blank_confirmation_reference():
@@ -614,8 +613,7 @@ def test_activate_memory_rejects_blank_confirmation_reference():
         assert loaded[0].status == MemoryStatus.PENDING
         assert memory_repository.list_active_memories(owner_id) == []
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_activate_memory_rejects_expired_granted_authorization():
@@ -660,8 +658,7 @@ def test_activate_memory_rejects_expired_granted_authorization():
         assert loaded[0].status == MemoryStatus.PENDING
         assert memory_repository.list_active_memories(owner_id) == []
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_denied_authorization_archives_memory():
@@ -693,8 +690,7 @@ def test_denied_authorization_archives_memory():
         assert loaded[0].status == MemoryStatus.ARCHIVED
         assert memory_repository.list_active_memories(owner_id) == []
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_expired_authorization_expires_memory():
@@ -725,8 +721,7 @@ def test_expired_authorization_expires_memory():
         assert loaded[0].status == MemoryStatus.EXPIRED
         assert memory_repository.list_active_memories(owner_id) == []
     finally:
-        cleanup_owners(admin_url, [owner_id])
-        assert_no_residue(admin_url, [owner_id])
+        cleanup_and_check_residue(admin_url, [owner_id])
 
 
 def test_memory_authorizations_rls_blocks_other_owner():
@@ -798,5 +793,4 @@ def test_memory_authorizations_rls_blocks_other_owner():
             ).fetchone()[0]
         assert status == "pending"
     finally:
-        cleanup_owners(admin_url, [owner_a, owner_b])
-        assert_no_residue(admin_url, [owner_a, owner_b])
+        cleanup_and_check_residue(admin_url, [owner_a, owner_b])
