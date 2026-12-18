@@ -1,9 +1,12 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 import pytest
 
 from elion.core.memory.enums import (
+    AuthorizationOperation,
+    AuthorizationStatus,
     InformationNature,
     MemoryCategory,
     MemoryStatus,
@@ -811,3 +814,361 @@ def test_list_active_memories_returns_empty_list_when_no_rows():
 
     assert result == []
     factory.assert_called_once()
+
+
+def make_transition_rows(
+    memory_status="pending",
+    auth_status="granted",
+    resource_id=None,
+    operation="save",
+    confirmation_reference="owner-confirmation",
+    expires_at=None,
+):
+    owner_id = uuid4()
+    memory_id = uuid4()
+    authorization_id = uuid4()
+    memory_row = (memory_id, owner_id, memory_status)
+    auth_row = (
+        authorization_id,
+        owner_id,
+        resource_id or memory_id,
+        operation,
+        auth_status,
+        confirmation_reference,
+        expires_at,
+    )
+    return owner_id, memory_id, authorization_id, memory_row, auth_row
+
+
+def make_transition_connection(memory_row, auth_row, rowcount=1):
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [memory_row, auth_row]
+    cursor.rowcount = rowcount
+    return connection, cursor
+
+
+def test_activate_memory_updates_pending_memory_with_granted_authorization():
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows()
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    repository.activate_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 3
+    assert "FOR UPDATE" in cursor.execute.call_args_list[0][0][0]
+    assert "FOR UPDATE" in cursor.execute.call_args_list[1][0][0]
+    update_sql, update_params = cursor.execute.call_args_list[2][0]
+    assert "UPDATE elion.memories" in update_sql
+    assert "SET status = %s" in update_sql
+    assert "AND status = 'pending'" in update_sql
+    assert update_params == (MemoryStatus.ACTIVE.value, memory_id, owner_id)
+    for executed in cursor.execute.call_args_list:
+        assert "content" not in executed[0][0]
+
+
+def test_activate_memory_accepts_future_expiration():
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1)
+    )
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    repository.activate_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 3
+    assert cursor.execute.call_args_list[2][0][1][0] == (
+        MemoryStatus.ACTIVE.value
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides, match",
+    [
+        ({"memory_status": "active"}, "pendente"),
+        ({"memory_status": "archived"}, "pendente"),
+        ({"memory_status": "expired"}, "pendente"),
+        ({"memory_status": "deleted"}, "pendente"),
+        ({"memory_status": "superseded"}, "pendente"),
+        ({"auth_status": "pending"}, "concedida"),
+        ({"auth_status": "denied"}, "concedida"),
+        ({"auth_status": "expired"}, "concedida"),
+        ({"resource_id": uuid4()}, "pertencer à memória"),
+        ({"operation": "delete"}, "operação save"),
+        ({"confirmation_reference": None}, "referência de confirmação"),
+        ({"confirmation_reference": "   "}, "referência de confirmação"),
+        (
+            {
+                "expires_at": (
+                    datetime.now(timezone.utc) - timedelta(days=1)
+                )
+            },
+            "expirada",
+        ),
+    ],
+)
+def test_activate_memory_rejects_divergences_without_update(
+    overrides,
+    match,
+):
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(**overrides)
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match=match):
+        repository.activate_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 2
+
+
+def test_activate_memory_rejects_when_pending_row_is_not_updated():
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows()
+    connection, cursor = make_transition_connection(
+        memory_row, auth_row, rowcount=0
+    )
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match="não foi encontrada para atualização"):
+        repository.activate_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 3
+
+
+def test_activate_memory_rejects_memory_from_another_owner():
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows()
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.return_value = None
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match="Memória não encontrada"):
+        repository.activate_memory(memory_id, uuid4(), authorization_id)
+
+    assert cursor.execute.call_count == 1
+
+
+def test_activate_memory_rejects_authorization_from_another_owner():
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows()
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [memory_row, None]
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match="Autorização não encontrada"):
+        repository.activate_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 2
+
+
+def test_archive_memory_updates_pending_memory_with_denied_authorization():
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(auth_status="denied")
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    repository.archive_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 3
+    update_sql, update_params = cursor.execute.call_args_list[2][0]
+    assert "UPDATE elion.memories" in update_sql
+    assert "AND status = 'pending'" in update_sql
+    assert update_params == (
+        MemoryStatus.ARCHIVED.value,
+        memory_id,
+        owner_id,
+    )
+
+
+@pytest.mark.parametrize("auth_status", ["pending", "granted", "expired"])
+def test_archive_memory_rejects_non_denied_authorization(auth_status):
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(auth_status=auth_status)
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match="arquivada com autorização recusada"):
+        repository.archive_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "memory_status",
+    ["active", "archived", "expired", "deleted", "superseded"],
+)
+def test_archive_memory_rejects_memory_outside_pending(memory_status):
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(
+        memory_status=memory_status,
+        auth_status="denied",
+    )
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match="pendente"):
+        repository.archive_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 2
+
+
+def test_expire_memory_updates_pending_memory_with_expired_authorization():
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(auth_status="expired")
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    repository.expire_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 3
+    update_sql, update_params = cursor.execute.call_args_list[2][0]
+    assert "UPDATE elion.memories" in update_sql
+    assert "AND status = 'pending'" in update_sql
+    assert update_params == (
+        MemoryStatus.EXPIRED.value,
+        memory_id,
+        owner_id,
+    )
+
+
+@pytest.mark.parametrize("auth_status", ["pending", "granted", "denied"])
+def test_expire_memory_rejects_non_expired_authorization(auth_status):
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(auth_status=auth_status)
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match="expirar com autorização expirada"):
+        repository.expire_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "memory_status",
+    ["active", "archived", "expired", "deleted", "superseded"],
+)
+def test_expire_memory_rejects_memory_outside_pending(memory_status):
+    (
+        owner_id,
+        memory_id,
+        authorization_id,
+        memory_row,
+        auth_row,
+    ) = make_transition_rows(
+        memory_status=memory_status,
+        auth_status="expired",
+    )
+    connection, cursor = make_transition_connection(memory_row, auth_row)
+    repository = MemoryRepository(
+        connection_factory=Mock(return_value=connection)
+    )
+
+    with pytest.raises(ValueError, match="pendente"):
+        repository.expire_memory(memory_id, owner_id, authorization_id)
+
+    assert cursor.execute.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "method_name",
+    ["activate_memory", "archive_memory", "expire_memory"],
+)
+@pytest.mark.parametrize("invalid_id", ["invalido", "", 123, None])
+def test_memory_transitions_reject_invalid_uuids_without_connection(
+    method_name,
+    invalid_id,
+):
+    repository = MemoryRepository(connection_factory=Mock())
+    method = getattr(repository, method_name)
+
+    with pytest.raises(TypeError, match="memory_id precisa ser um UUID"):
+        method(invalid_id, uuid4(), uuid4())
+
+    with pytest.raises(TypeError, match="owner_id precisa ser um UUID"):
+        method(uuid4(), invalid_id, uuid4())
+
+    with pytest.raises(TypeError, match="authorization_id precisa ser um UUID"):
+        method(uuid4(), uuid4(), invalid_id)
