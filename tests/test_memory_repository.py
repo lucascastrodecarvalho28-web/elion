@@ -71,6 +71,119 @@ def test_save_memory_persists_memory_version_and_source():
     assert connection.cursor.return_value.execute.call_count == 4
 
 
+@pytest.mark.parametrize(
+    "status",
+    [
+        MemoryStatus.ACTIVE,
+        MemoryStatus.SUPERSEDED,
+        MemoryStatus.ARCHIVED,
+        MemoryStatus.EXPIRED,
+        MemoryStatus.DELETED,
+    ],
+)
+def test_save_memory_rejects_non_pending_status_without_opening_connection(
+    status,
+):
+    memory, version, source = make_memory_data()
+    memory = Memory(
+        owner_id=memory.owner_id,
+        category=memory.category,
+        nature=memory.nature,
+        sensitivity=memory.sensitivity,
+        status=status,
+        current_version_id=memory.current_version_id,
+        memory_id=memory.memory_id,
+    )
+    factory = Mock()
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="status pending"):
+        repository.save_memory(memory, version, [source])
+
+    factory.assert_not_called()
+
+
+def test_save_memory_rejects_credentials_without_opening_connection():
+    memory, version, source = make_memory_data()
+    memory = Memory(
+        owner_id=memory.owner_id,
+        category=memory.category,
+        nature=memory.nature,
+        sensitivity=SensitivityLevel.CREDENTIALS,
+        current_version_id=memory.current_version_id,
+        memory_id=memory.memory_id,
+    )
+    factory = Mock()
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="sensibilidade credentials"):
+        repository.save_memory(memory, version, [source])
+
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "sensitivity",
+    [
+        SensitivityLevel.COMMON,
+        SensitivityLevel.PERSONAL,
+        SensitivityLevel.SENSITIVE,
+    ],
+)
+def test_save_memory_accepts_pending_memory_with_allowed_sensitivity(
+    sensitivity,
+):
+    memory, version, source = make_memory_data()
+    memory = Memory(
+        owner_id=memory.owner_id,
+        category=memory.category,
+        nature=memory.nature,
+        sensitivity=sensitivity,
+        current_version_id=memory.current_version_id,
+        memory_id=memory.memory_id,
+    )
+    connection = make_connection()
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+    repository.save_memory(memory, version, [source])
+
+    factory.assert_called_once()
+    assert connection.cursor.return_value.execute.call_count == 4
+
+
+def test_save_pending_memory_then_add_version_keeps_behavior():
+    memory, version, source = make_memory_data()
+    second_version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_id=uuid4(),
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.98,
+        previous_version_id=version.version_id,
+    )
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [
+        (memory.current_version_id,),
+        (1,),
+    ]
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+    repository.save_memory(memory, version, [source])
+    repository.add_version(
+        memory.memory_id,
+        memory.owner_id,
+        second_version,
+    )
+
+    assert factory.call_count == 2
+    assert cursor.execute.call_count == 8
+
+
 def test_save_memory_rejects_incompatible_version():
     memory, version, source = make_memory_data()
     version = MemoryVersion(

@@ -1436,6 +1436,79 @@ def test_list_active_memories_in_real_postgres():
         )
         return memory, version
 
+    def insert_via_admin(memory, version, sources=()):
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                INSERT INTO elion.memories (
+                    memory_id, owner_id, category, nature, sensitivity,
+                    status, current_version_id, created_at, updated_at,
+                    valid_from, valid_until
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    memory.memory_id,
+                    memory.owner_id,
+                    memory.category.value,
+                    memory.nature.value,
+                    memory.sensitivity.value,
+                    memory.status.value,
+                    memory.current_version_id,
+                    memory.created_at,
+                    memory.updated_at,
+                    memory.valid_from,
+                    memory.valid_until,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO elion.memory_versions (
+                    version_id, memory_id, owner_id, version_number,
+                    content, confidence, previous_version_id, created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    version.version_id,
+                    version.memory_id,
+                    memory.owner_id,
+                    version.version_number,
+                    version.content,
+                    version.confidence,
+                    version.previous_version_id,
+                    version.created_at,
+                ),
+            )
+            for source in sources:
+                connection.execute(
+                    """
+                    INSERT INTO elion.memory_sources (
+                        source_id, owner_id, source_type, source_reference,
+                        description, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        source.source_id,
+                        source.owner_id,
+                        source.source_type.value,
+                        source.source_reference,
+                        source.description,
+                        source.created_at,
+                    ),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO elion.memory_version_sources (
+                        owner_id, memory_id, version_id, source_id
+                    ) VALUES (%s, %s, %s, %s)
+                    """,
+                    (
+                        memory.owner_id,
+                        memory.memory_id,
+                        version.version_id,
+                        source.source_id,
+                    ),
+                )
+
     with psycopg.connect(admin_url) as connection:
         connection.execute(
             "INSERT INTO elion.elion_users (user_id) VALUES (%s), (%s)",
@@ -1462,7 +1535,7 @@ def test_list_active_memories_in_real_postgres():
             content="Memória ativa válida.",
             source_ids=(first_source.source_id, second_source.source_id),
         )
-        repository.save_memory(
+        insert_via_admin(
             active_memory,
             active_version,
             [first_source, second_source],
@@ -1483,7 +1556,7 @@ def test_list_active_memories_in_real_postgres():
             build_memory(owner_a, sensitivity=SensitivityLevel.CREDENTIALS),
         ]
         for memory, version in excluded:
-            repository.save_memory(memory, version)
+            insert_via_admin(memory, version)
 
         other_owner_source = MemorySource(
             owner_id=owner_b,
@@ -1495,7 +1568,7 @@ def test_list_active_memories_in_real_postgres():
             owner_b,
             source_ids=(other_owner_source.source_id,),
         )
-        repository.save_memory(
+        insert_via_admin(
             other_owner_memory,
             other_owner_version,
             [other_owner_source],
@@ -1504,7 +1577,7 @@ def test_list_active_memories_in_real_postgres():
         updated_memory, first_version = build_memory(
             owner_a, content="Versão antiga."
         )
-        repository.save_memory(updated_memory, first_version)
+        insert_via_admin(updated_memory, first_version)
         second_version = MemoryVersion(
             memory_id=updated_memory.memory_id,
             version_id=uuid4(),
