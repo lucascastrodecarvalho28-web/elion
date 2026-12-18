@@ -37,12 +37,13 @@ def require_lab_urls():
     return admin_url
 
 
-def insert_owner(admin_url, owner_id):
+def insert_owners(admin_url, owner_ids):
     with psycopg.connect(admin_url) as connection:
-        connection.execute(
-            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
-            (owner_id,),
-        )
+        for owner_id in owner_ids:
+            connection.execute(
+                "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+                (owner_id,),
+            )
 
 
 def cleanup_owners(admin_url, owner_ids):
@@ -142,9 +143,9 @@ def save_pending_authorization(
 def test_proposal_is_pending_and_not_listed_as_active():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         result, _ = propose_memory(owner_id)
         repository = MemoryRepository()
 
@@ -186,9 +187,9 @@ def test_proposal_is_pending_and_not_listed_as_active():
 def test_credentials_is_rejected_without_saving():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         repository = MemoryRepository()
         service = MemoryProposalService(repository=repository)
         source = make_source(owner_id)
@@ -256,9 +257,9 @@ def test_credentials_is_rejected_without_saving():
 def test_authorization_transitions_and_checks_in_real_postgres():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         repository = MemoryAuthorizationRepository()
 
         granted = MemoryAuthorization(
@@ -368,10 +369,9 @@ def test_authorization_isolation_by_owner_in_real_postgres():
     admin_url = require_lab_urls()
     owner_a = uuid4()
     owner_b = uuid4()
-    insert_owner(admin_url, owner_a)
-    insert_owner(admin_url, owner_b)
 
     try:
+        insert_owners(admin_url, [owner_a, owner_b])
         repository, authorization = save_pending_authorization(
             owner_a,
             uuid4(),
@@ -420,9 +420,9 @@ def test_authorization_isolation_by_owner_in_real_postgres():
 def test_activate_memory_with_granted_authorization():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
@@ -458,10 +458,9 @@ def test_activate_memory_rejects_authorization_from_another_owner():
     admin_url = require_lab_urls()
     owner_a = uuid4()
     owner_b = uuid4()
-    insert_owner(admin_url, owner_a)
-    insert_owner(admin_url, owner_b)
 
     try:
+        insert_owners(admin_url, [owner_a, owner_b])
         proposal, _ = propose_memory(owner_a)
         repository, authorization = save_pending_authorization(
             owner_b,
@@ -493,9 +492,9 @@ def test_activate_memory_rejects_authorization_from_another_owner():
 def test_activate_memory_rejects_authorization_for_different_resource():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
@@ -527,9 +526,9 @@ def test_activate_memory_rejects_authorization_for_different_resource():
 def test_activate_memory_rejects_authorization_for_different_operation():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
@@ -562,9 +561,9 @@ def test_activate_memory_rejects_authorization_for_different_operation():
 def test_activate_memory_rejects_blank_confirmation_reference():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
@@ -622,9 +621,9 @@ def test_activate_memory_rejects_blank_confirmation_reference():
 def test_activate_memory_rejects_expired_granted_authorization():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
@@ -668,9 +667,9 @@ def test_activate_memory_rejects_expired_granted_authorization():
 def test_denied_authorization_archives_memory():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
@@ -701,9 +700,9 @@ def test_denied_authorization_archives_memory():
 def test_expired_authorization_expires_memory():
     admin_url = require_lab_urls()
     owner_id = uuid4()
-    insert_owner(admin_url, owner_id)
 
     try:
+        insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
@@ -734,10 +733,9 @@ def test_memory_authorizations_rls_blocks_other_owner():
     admin_url = require_lab_urls()
     owner_a = uuid4()
     owner_b = uuid4()
-    insert_owner(admin_url, owner_a)
-    insert_owner(admin_url, owner_b)
 
     try:
+        insert_owners(admin_url, [owner_a, owner_b])
         _, authorization = save_pending_authorization(owner_a, uuid4())
 
         with create_memory_backend_connection() as connection:
