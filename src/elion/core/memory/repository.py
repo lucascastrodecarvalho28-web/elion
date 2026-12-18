@@ -1,9 +1,15 @@
 from collections.abc import Callable, Sequence
+from datetime import datetime, timezone
 from uuid import UUID
 
 from psycopg import Connection
 
-from elion.core.memory.enums import MemoryStatus, SensitivityLevel
+from elion.core.memory.enums import (
+    AuthorizationOperation,
+    AuthorizationStatus,
+    MemoryStatus,
+    SensitivityLevel,
+)
 from elion.core.memory.models import Memory
 from elion.core.memory.postgres_client import create_memory_backend_connection
 from elion.core.memory.postgres_context import set_memory_backend_context
@@ -194,6 +200,257 @@ class MemoryRepository:
                             source.source_id,
                         ),
                     )
+
+    @staticmethod
+    def _lock_memory_and_authorization(
+        cursor,
+        memory_id,
+        owner_id,
+        authorization_id,
+    ):
+        """Trava as linhas da memória e da autorização na transação."""
+        cursor.execute(
+            """
+            SELECT memory_id, owner_id, status
+            FROM elion.memories
+            WHERE memory_id = %s
+              AND owner_id = %s
+            FOR UPDATE
+            """,
+            (memory_id, owner_id),
+        )
+        memory_row = cursor.fetchone()
+
+        if memory_row is None or memory_row[1] != owner_id:
+            raise ValueError(
+                "Memória não encontrada para este proprietário."
+            )
+
+        cursor.execute(
+            """
+            SELECT
+                authorization_id,
+                owner_id,
+                resource_id,
+                operation,
+                status,
+                confirmation_reference,
+                expires_at
+            FROM elion.memory_authorizations
+            WHERE authorization_id = %s
+              AND owner_id = %s
+            FOR UPDATE
+            """,
+            (authorization_id, owner_id),
+        )
+        authorization_row = cursor.fetchone()
+
+        if (
+            authorization_row is None
+            or authorization_row[1] != owner_id
+        ):
+            raise ValueError(
+                "Autorização não encontrada para este proprietário."
+            )
+
+        return memory_row, authorization_row
+
+    @staticmethod
+    def _ensure_memory_pending(memory_row) -> None:
+        if MemoryStatus(memory_row[2]) != MemoryStatus.PENDING:
+            raise ValueError(
+                "A memória precisa estar pendente para esta transição."
+            )
+
+    @staticmethod
+    def _ensure_authorization_targets_memory(
+        authorization_row,
+        memory_id,
+    ) -> None:
+        if authorization_row[2] != memory_id:
+            raise ValueError(
+                "A autorização precisa pertencer à memória informada."
+            )
+
+        if (
+            AuthorizationOperation(authorization_row[3])
+            != AuthorizationOperation.SAVE
+        ):
+            raise ValueError(
+                "A autorização precisa ser da operação save."
+            )
+
+    @staticmethod
+    def _ensure_memory_row_updated(cursor) -> None:
+        if cursor.rowcount != 1:
+            raise ValueError(
+                "A memória pendente não foi encontrada para atualização."
+            )
+
+    def activate_memory(
+        self,
+        memory_id,
+        owner_id,
+        authorization_id,
+    ) -> None:
+        """Ativa uma memória pendente somente com autorização concedida."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+        self._validate_uuid(authorization_id, "authorization_id")
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                memory_row, authorization_row = (
+                    self._lock_memory_and_authorization(
+                        cursor,
+                        memory_id,
+                        owner_id,
+                        authorization_id,
+                    )
+                )
+                self._ensure_memory_pending(memory_row)
+                self._ensure_authorization_targets_memory(
+                    authorization_row,
+                    memory_id,
+                )
+
+                if (
+                    AuthorizationStatus(authorization_row[4])
+                    != AuthorizationStatus.GRANTED
+                ):
+                    raise ValueError(
+                        "A memória só pode ser ativada com autorização "
+                        "concedida."
+                    )
+
+                reference = authorization_row[5]
+                if not isinstance(reference, str) or not reference.strip():
+                    raise ValueError(
+                        "A autorização concedida precisa de referência "
+                        "de confirmação."
+                    )
+
+                expires_at = authorization_row[6]
+                if (
+                    expires_at is not None
+                    and expires_at <= datetime.now(timezone.utc)
+                ):
+                    raise ValueError(
+                        "A autorização concedida está expirada."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (MemoryStatus.ACTIVE.value, memory_id, owner_id),
+                )
+                self._ensure_memory_row_updated(cursor)
+
+    def archive_memory(
+        self,
+        memory_id,
+        owner_id,
+        authorization_id,
+    ) -> None:
+        """Arquiva uma memória pendente com autorização recusada."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+        self._validate_uuid(authorization_id, "authorization_id")
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                memory_row, authorization_row = (
+                    self._lock_memory_and_authorization(
+                        cursor,
+                        memory_id,
+                        owner_id,
+                        authorization_id,
+                    )
+                )
+                self._ensure_memory_pending(memory_row)
+                self._ensure_authorization_targets_memory(
+                    authorization_row,
+                    memory_id,
+                )
+
+                if (
+                    AuthorizationStatus(authorization_row[4])
+                    != AuthorizationStatus.DENIED
+                ):
+                    raise ValueError(
+                        "A memória só pode ser arquivada com autorização "
+                        "recusada."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (MemoryStatus.ARCHIVED.value, memory_id, owner_id),
+                )
+                self._ensure_memory_row_updated(cursor)
+
+    def expire_memory(
+        self,
+        memory_id,
+        owner_id,
+        authorization_id,
+    ) -> None:
+        """Expira uma memória pendente com autorização expirada."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+        self._validate_uuid(authorization_id, "authorization_id")
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                memory_row, authorization_row = (
+                    self._lock_memory_and_authorization(
+                        cursor,
+                        memory_id,
+                        owner_id,
+                        authorization_id,
+                    )
+                )
+                self._ensure_memory_pending(memory_row)
+                self._ensure_authorization_targets_memory(
+                    authorization_row,
+                    memory_id,
+                )
+
+                if (
+                    AuthorizationStatus(authorization_row[4])
+                    != AuthorizationStatus.EXPIRED
+                ):
+                    raise ValueError(
+                        "A memória só pode expirar com autorização expirada."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (MemoryStatus.EXPIRED.value, memory_id, owner_id),
+                )
+                self._ensure_memory_row_updated(cursor)
 
     def get_memory(self, memory_id, owner_id):
         """Recupera uma memória, sua versão atual e suas fontes."""
