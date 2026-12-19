@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,7 +12,7 @@ from elion.core.errors import (
 )
 from elion.core.providers.base import ProviderResult
 from elion.core.usage.models import TokenUsage
-from elion.core.recovery.circuit_breaker import CircuitBreaker
+from elion.core.recovery.circuit_breaker import CircuitBreaker, CircuitState
 from elion.core.recovery.executor import RecoveryExecutor
 from elion.core.recovery.policy import RecoveryPolicy
 
@@ -587,3 +589,107 @@ def test_retry_e_fallback_retornam_uso_da_tentativa_que_respondeu(conversation):
     assert result.provider_id == fallback.provider_id
     assert result.response == "Resposta do fallback"
     assert result.usage == TokenUsage(12, 7)
+
+
+def test_criacao_concorrente_reutiliza_breaker_do_provider(monkeypatch):
+    executor = RecoveryExecutor()
+    factory_entered = Event()
+    release_factory = Event()
+    waiting = Event()
+    lock = executor._breakers_lock
+
+    def acquire():
+        if not lock.acquire(blocking=False):
+            waiting.set()
+            lock.acquire()
+
+    observed_lock = MagicMock()
+    observed_lock.__enter__.side_effect = acquire
+    observed_lock.__exit__.side_effect = lambda *_: lock.release()
+    executor._breakers_lock = observed_lock
+    breaker = CircuitBreaker()
+
+    def create_breaker():
+        factory_entered.set()
+        assert release_factory.wait(timeout=5)
+        return breaker
+
+    factory = MagicMock(side_effect=create_breaker)
+    monkeypatch.setattr("elion.core.recovery.executor.CircuitBreaker", factory)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(executor._get_circuit_breaker, "shared:model")
+        try:
+            assert factory_entered.wait(timeout=5)
+            second = pool.submit(executor._get_circuit_breaker, "shared:model")
+            assert waiting.wait(timeout=5)
+        finally:
+            release_factory.set()
+        assert first.result(timeout=5) is second.result(timeout=5) is breaker
+
+    factory.assert_called_once()
+
+
+@pytest.mark.parametrize("late_error", [None, ProviderConnectionError, ProviderRateLimitError])
+def test_resultado_atrasado_nao_interrompe_sondagem(
+    monkeypatch, conversation, late_error
+):
+    current = [100.0]
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic", lambda: current[0]
+    )
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+    executor = RecoveryExecutor(
+        policy=RecoveryPolicy(max_retries=0),
+        circuit_breakers={"shared:model": breaker},
+    )
+    old_entered, release_old = Event(), Event()
+    probe_entered, release_probe = Event(), Event()
+
+    def old_result(_):
+        old_entered.set()
+        assert release_old.wait(timeout=5)
+        if late_error is not None:
+            raise late_error("Falha atrasada")
+        return ProviderResult("Resposta atrasada")
+
+    def probe_result(_):
+        probe_entered.set()
+        assert release_probe.wait(timeout=5)
+        return ProviderResult("Resposta da sondagem")
+
+    old = FakeProvider("shared:model", [])
+    old.generate_conversation_result = old_result
+    probe = FakeProvider("shared:model", [])
+    probe.generate_conversation_result = probe_result
+    failing = FakeProvider("shared:model", [ProviderConnectionError("Falha atual")])
+    blocked = FakeProvider("shared:model", ["Não deve executar"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        old_call = pool.submit(executor.execute, [old], conversation)
+        try:
+            assert old_entered.wait(timeout=5)
+            with pytest.raises(ProviderConnectionError, match="Falha atual"):
+                executor.execute([failing], conversation)
+            current[0] += 30
+            probe_call = pool.submit(executor.execute, [probe], conversation)
+            assert probe_entered.wait(timeout=5)
+            release_old.set()
+
+            if late_error is None:
+                assert old_call.result(timeout=5).response == "Resposta atrasada"
+            else:
+                with pytest.raises(late_error, match="Falha atrasada"):
+                    old_call.result(timeout=5)
+
+            assert breaker.state is CircuitState.HALF_OPEN
+            assert breaker.failure_count == 1
+            with pytest.raises(LookupError, match="circuit breakers estão abertos"):
+                executor.execute([blocked], conversation)
+            assert blocked.calls == 0
+        finally:
+            release_old.set()
+            release_probe.set()
+        assert probe_call.result(timeout=5).response == "Resposta da sondagem"
+
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 0

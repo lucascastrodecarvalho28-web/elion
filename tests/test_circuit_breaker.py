@@ -145,3 +145,30 @@ def test_apenas_uma_thread_recebe_autorizacao_em_half_open(clock):
     assert results.count(True) == 1
     assert results.count(False) == total_threads - 1
     assert breaker.state is CircuitState.HALF_OPEN
+
+
+@pytest.mark.parametrize(
+    "record", ["record_success", "record_failure", "record_neutral_outcome"]
+)
+def test_resultado_antigo_nao_altera_abertura_ou_recuperacao(clock, record):
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+    old_request = breaker.acquire_request()
+    assert old_request is not None
+    breaker.record_failure(old_request)
+    opened_at = breaker.opened_at
+
+    clock[0] += 10
+    getattr(breaker, record)(old_request)
+    assert breaker.state is CircuitState.OPEN
+    assert breaker.opened_at == opened_at
+    assert breaker.failure_count == 1
+    assert breaker.acquire_request() is None
+
+    clock[0] += 20
+    probe = breaker.acquire_request()
+    assert probe is not None
+    breaker.record_success(probe)
+    getattr(breaker, record)(old_request)
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 0
+    assert breaker.opened_at is None
