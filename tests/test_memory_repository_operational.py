@@ -29,6 +29,15 @@ def test_memory_repository_operational_role_and_tls():
     if not admin_url:
         pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
 
+    memory_role = os.getenv(
+        "ELION_LAB_MEMORY_ROLE",
+        "elion_memory_login",
+    )
+    admin_role = os.getenv(
+        "ELION_LAB_MEMORY_ADMIN_ROLE",
+        "elion_test_admin",
+    )
+
     backend_target = urlparse(backend_url)
     admin_target = urlparse(admin_url)
 
@@ -42,8 +51,8 @@ def test_memory_repository_operational_role_and_tls():
         admin_target.path,
     ), "As conexões precisam apontar para o mesmo banco."
 
-    assert backend_target.username == "elion_memory_login"
-    assert admin_target.username == "elion_test_admin"
+    assert backend_target.username == memory_role
+    assert admin_target.username == admin_role
 
     owner_id = uuid4()
     other_owner_id = uuid4()
@@ -106,7 +115,7 @@ def test_memory_repository_operational_role_and_tls():
         with create_memory_backend_connection() as connection:
             assert connection.execute(
                 "SELECT current_user"
-            ).fetchone()[0] == "elion_memory_login"
+            ).fetchone()[0] == memory_role
 
             assert connection.execute(
                 """

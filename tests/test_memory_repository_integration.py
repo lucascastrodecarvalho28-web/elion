@@ -1205,6 +1205,10 @@ def test_save_memory_rollback_clears_transaction_context_on_same_connection():
 
     backend_url = os.getenv("ELION_MEMORY_DATABASE_URL")
     admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    memory_role = os.getenv(
+        "ELION_LAB_MEMORY_ROLE",
+        "elion_memory_login",
+    )
 
     if not backend_url:
         pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
@@ -1343,8 +1347,8 @@ def test_save_memory_rollback_clears_transaction_context_on_same_connection():
                 """
             ).fetchone()
 
-        assert initial_context[0] == "elion_memory_login"
-        assert initial_context[1] == "elion_memory_login"
+        assert initial_context[0] == memory_role
+        assert initial_context[1] == memory_role
 
         assert final_context[0] == initial_context[0]
         assert final_context[1] == initial_context[1]
