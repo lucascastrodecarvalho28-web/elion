@@ -213,35 +213,19 @@ def test_assistant_registra_provider_id():
     provider.model_name = "modelo-teste"
 
     assistant = ElionAssistant(provider=provider)
-    assistant.process_message("Olá, ELION!")
+    result = assistant.process_message_result("Olá, ELION!")
 
-    assert assistant.last_provider_id == "teste:modelo-teste"
+    assert result.execution_metadata.provider_id == "teste:modelo-teste"
 
 
-def test_assistant_sem_provider_mantem_id_none():
+def test_assistant_sem_provider_retorna_texto_sem_metadados():
     assistant = ElionAssistant()
 
-    assistant.process_message("Olá, ELION!")
+    result = assistant.process_message_result("Olá, ELION!")
 
-    assert assistant.last_provider_id is None
-
-
-def test_assistant_registra_id_antes_de_chamar_provider():
-    provider = MockAIProvider()
-    provider.provider_name = "teste"
-    provider.model_name = "modelo-teste"
-
-    assistant = ElionAssistant(provider=provider)
-
-    def verificar_id(message):
-        assert assistant.last_provider_id == "teste:modelo-teste"
-        return "Resposta de teste"
-
-    provider.generate_response = verificar_id
-
-    resposta = assistant.process_message("Olá, ELION!")
-
-    assert resposta == "Resposta de teste"
+    assert result.response == "Recebi sua mensagem: Olá, ELION!"
+    assert result.execution_metadata is None
+    assert result.task_interpretation is None
 
 
 def test_assistant_registra_metadados_com_tokens():
@@ -254,10 +238,10 @@ def test_assistant_registra_metadados_com_tokens():
     )
     assistant = ElionAssistant(provider)
 
-    resposta = assistant.process_message("Olá, ELION!")
-    metadata = assistant.last_execution_metadata
+    result = assistant.process_message_result("Olá, ELION!")
+    metadata = result.execution_metadata
 
-    assert resposta == "Resposta de teste"
+    assert result.response == "Resposta de teste"
     assert metadata.provider_id == "teste:modelo-teste"
     assert metadata.input_tokens == 100
     assert metadata.output_tokens == 50
@@ -270,8 +254,8 @@ def test_assistant_registra_execucao_sem_metricas():
     provider = MockAIProvider()
     assistant = ElionAssistant(provider)
 
-    assistant.process_message("Olá, ELION!")
-    metadata = assistant.last_execution_metadata
+    result = assistant.process_message_result("Olá, ELION!")
+    metadata = result.execution_metadata
 
     assert metadata.provider_id == provider.provider_id
     assert metadata.input_tokens is None
@@ -292,10 +276,10 @@ def test_assistant_registra_metadados_em_falha():
     provider.generate_response = falhar
     assistant = ElionAssistant(provider)
 
-    resposta = assistant.process_message("Olá, ELION!")
-    metadata = assistant.last_execution_metadata
+    result = assistant.process_message_result("Olá, ELION!")
+    metadata = result.execution_metadata
 
-    assert resposta == "Não foi possível conectar ao provedor de IA."
+    assert result.response == "Não foi possível conectar ao provedor de IA."
     assert metadata.provider_id == "teste:modelo-teste"
     assert metadata.status == "error"
     assert metadata.duration_ms >= 0
@@ -314,8 +298,8 @@ def test_assistant_nao_reaproveita_tokens_apos_falha():
 
     provider.generate_conversation_result = falhar
 
-    assistant.process_message("Nova solicitação")
-    metadata = assistant.last_execution_metadata
+    result = assistant.process_message_result("Nova solicitação")
+    metadata = result.execution_metadata
 
     assert metadata.status == "error"
     assert metadata.input_tokens is None
@@ -340,11 +324,11 @@ def test_assistant_calcula_custo_com_preco_cadastrado():
     )
 
     assistant = ElionAssistant(provider, pricing_registry=registry)
-    resposta = assistant.process_message("Olá")
+    result = assistant.process_message_result("Olá")
 
-    assert resposta == "Resposta de teste"
-    assert assistant.last_execution_metadata.status == "success"
-    assert assistant.last_execution_metadata.estimated_cost == pytest.approx(3.30)
+    assert result.response == "Resposta de teste"
+    assert result.execution_metadata.status == "success"
+    assert result.execution_metadata.estimated_cost == pytest.approx(3.30)
 
 
 def test_assistant_mantem_custo_none_sem_preco():
@@ -362,10 +346,10 @@ def test_assistant_mantem_custo_none_sem_preco():
         provider,
         pricing_registry=PricingRegistry(),
     )
-    resposta = assistant.process_message("Olá")
+    result = assistant.process_message_result("Olá")
 
-    assert resposta == "Resposta sem preço cadastrado"
-    assert assistant.last_execution_metadata.estimated_cost is None
+    assert result.response == "Resposta sem preço cadastrado"
+    assert result.execution_metadata.estimated_cost is None
 
 
 def test_assistant_nao_falha_se_calculo_de_custo_der_erro():
@@ -392,11 +376,11 @@ def test_assistant_nao_falha_se_calculo_de_custo_der_erro():
     registry.calculate = falhar
 
     assistant = ElionAssistant(provider, pricing_registry=registry)
-    resposta = assistant.process_message("Olá")
+    result = assistant.process_message_result("Olá")
 
-    assert resposta == "Resposta preservada"
-    assert assistant.last_execution_metadata.status == "success"
-    assert assistant.last_execution_metadata.estimated_cost is None
+    assert result.response == "Resposta preservada"
+    assert result.execution_metadata.status == "success"
+    assert result.execution_metadata.estimated_cost is None
 
 def test_deepseek_provider_identifica_provider_e_modelo():
     from unittest.mock import patch
