@@ -114,10 +114,6 @@ class TelegramInterface:
             else resolve_telegram_identity
         )
 
-        # O núcleo ainda possui metadados mutáveis compartilhados.
-        # Serializamos as chamadas até essa condição ser corrigida.
-        self._processing_lock = asyncio.Lock()
-
     async def handle_message(
         self,
         update: Update,
@@ -167,13 +163,14 @@ class TelegramInterface:
         user_id = str(internal_user_id)
 
         try:
-            async with self._processing_lock:
-                response = await asyncio.to_thread(
-                    self.assistant.process_message,
-                    text,
-                    user_id=user_id,
-                    owner_id=internal_user_id,
-                )
+            # O núcleo mantém o lock da sessão até a thread concluir o turno,
+            # mesmo que o handler seja cancelado durante a espera.
+            response = await asyncio.to_thread(
+                self.assistant.process_message,
+                text,
+                user_id=user_id,
+                owner_id=internal_user_id,
+            )
 
             parts = split_message(response)
 
