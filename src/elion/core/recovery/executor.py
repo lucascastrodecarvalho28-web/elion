@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any, Sequence
 
 from elion.core.errors import (
@@ -26,15 +27,16 @@ class RecoveryExecutor:
         circuit_breakers: dict[str, CircuitBreaker] | None = None,
     ):
         self.policy = policy or RecoveryPolicy()
-        self._circuit_breakers = (
-            circuit_breakers if circuit_breakers is not None else {}
-        )
+        self._circuit_breakers = dict(circuit_breakers or {})
+        self._breakers_lock = Lock()
 
     def _get_circuit_breaker(self, provider_id: str) -> CircuitBreaker:
-        if provider_id not in self._circuit_breakers:
-            self._circuit_breakers[provider_id] = CircuitBreaker()
-
-        return self._circuit_breakers[provider_id]
+        with self._breakers_lock:
+            breaker = self._circuit_breakers.get(provider_id)
+            if breaker is None:
+                breaker = CircuitBreaker()
+                self._circuit_breakers[provider_id] = breaker
+            return breaker
 
     def execute(
         self,
@@ -58,7 +60,8 @@ class RecoveryExecutor:
 
             breaker = self._get_circuit_breaker(provider_id)
 
-            if not breaker.allow_request():
+            generation = breaker.acquire_request()
+            if generation is None:
                 continue
 
             retries_done = 0
@@ -78,14 +81,14 @@ class RecoveryExecutor:
 
                 except (ProviderConnectionError, ProviderTimeoutError) as error:
                     last_error = error
-                    breaker.record_failure()
+                    breaker.record_failure(generation)
 
-                    if (
-                        self.policy.should_retry(error, retries_done)
-                        and breaker.allow_request()
-                    ):
-                        retries_done += 1
-                        continue
+                    if self.policy.should_retry(error, retries_done):
+                        retry_generation = breaker.acquire_request()
+                        if retry_generation is not None:
+                            generation = retry_generation
+                            retries_done += 1
+                            continue
 
                     if self.policy.should_fallback(error):
                         break
@@ -94,7 +97,7 @@ class RecoveryExecutor:
 
                 except ProviderRateLimitError as error:
                     last_error = error
-                    breaker.record_neutral_outcome()
+                    breaker.record_neutral_outcome(generation)
 
                     if self.policy.should_fallback(error):
                         break
@@ -102,11 +105,11 @@ class RecoveryExecutor:
                     raise
 
                 except Exception as error:
-                    breaker.record_neutral_outcome()
+                    breaker.record_neutral_outcome(generation)
                     error.elion_provider_id = provider_id
                     raise
 
-                breaker.record_success()
+                breaker.record_success(generation)
 
                 return RecoveryResult(
                     response=response,

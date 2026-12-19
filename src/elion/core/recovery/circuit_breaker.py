@@ -40,66 +40,61 @@ class CircuitBreaker:
         self.state = CircuitState.CLOSED
         self.failure_count = 0
         self.opened_at = None
-        self._half_open_trial = False
+        self._generation = 0
         self._lock = Lock()
 
     def allow_request(self) -> bool:
-        """Verifica atomicamente se uma chamada pode ser realizada."""
+        """Verifica e reserva uma autorização no formato booleano."""
+        return self.acquire_request() is not None
 
+    def acquire_request(self) -> int | None:
+        """Autoriza uma tentativa e retorna a geração que deve receber seu resultado."""
         with self._lock:
             if self.state is CircuitState.CLOSED:
-                return True
+                return self._generation
 
             if self.state is CircuitState.OPEN:
                 elapsed = monotonic() - self.opened_at
+                if elapsed >= self.recovery_timeout:
+                    self.state = CircuitState.HALF_OPEN
+                    return self._generation
 
-                if elapsed < self.recovery_timeout:
-                    return False
+            # Em HALF_OPEN, a tentativa que fez a transição é a única sondagem.
+            return None
 
-                self.state = CircuitState.HALF_OPEN
-                self._half_open_trial = False
-
-            if self.state is CircuitState.HALF_OPEN:
-                if self._half_open_trial:
-                    return False
-
-                self._half_open_trial = True
-                return True
-
-            return False
-
-    def record_success(self) -> None:
-        """Registra sucesso e fecha o circuito."""
-
+    def record_success(self, generation: int | None = None) -> None:
+        """Registra sucesso e fecha o circuito se a tentativa ainda for atual."""
         with self._lock:
+            if generation is not None and generation != self._generation:
+                return
+            if self.state is not CircuitState.CLOSED:
+                self._generation += 1
             self.state = CircuitState.CLOSED
             self.failure_count = 0
             self.opened_at = None
-            self._half_open_trial = False
 
-    def record_neutral_outcome(self) -> None:
-        """Libera uma tentativa HALF_OPEN sem contabilizar indisponibilidade.
-
-        O circuito volta para OPEN e inicia um novo período de recuperação.
-        Em CLOSED, não altera o estado nem o contador de falhas.
-        """
-
+    def record_neutral_outcome(self, generation: int | None = None) -> None:
+        """Reabre o circuito após sondagem neutra sem contar uma falha."""
         with self._lock:
+            if generation is not None and generation != self._generation:
+                return
             if self.state is CircuitState.HALF_OPEN:
-                self.state = CircuitState.OPEN
-                self.opened_at = monotonic()
-                self._half_open_trial = False
+                self._open()
 
-    def record_failure(self) -> None:
-        """Registra falha e abre ou mantém aberto o circuito."""
-
+    def record_failure(self, generation: int | None = None) -> None:
+        """Conta uma falha se a tentativa ainda pertencer à geração atual."""
         with self._lock:
+            if generation is not None and generation != self._generation:
+                return
             self.failure_count += 1
-
             if (
                 self.state is CircuitState.HALF_OPEN
                 or self.failure_count >= self.failure_threshold
             ):
-                self.state = CircuitState.OPEN
-                self.opened_at = monotonic()
-                self._half_open_trial = False
+                self._open()
+
+    def _open(self) -> None:
+        # Chamado com o lock adquirido. Invalida autorizações anteriores.
+        self._generation += 1
+        self.state = CircuitState.OPEN
+        self.opened_at = monotonic()
