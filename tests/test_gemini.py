@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -74,13 +76,13 @@ def test_gemini_gera_resposta_e_registra_tokens(
 
     provider = gemini_module.GeminiAIProvider()
 
-    response = provider.generate_response("Olá!")
+    result = provider.generate_conversation_result([{"role": "user", "content": "Olá!"}])
 
-    assert response == "Olá! Sou o Gemini."
+    assert result.response == "Olá! Sou o Gemini."
 
     fake_gemini_client.models.generate_content.assert_called_once()
 
-    assert provider.last_usage == TokenUsage(
+    assert result.usage == TokenUsage(
         input_tokens=10,
         output_tokens=20,
     )
@@ -123,3 +125,36 @@ def test_gemini_rejeita_timeout_invalido(
 
     with pytest.raises(ValueError, match="GEMINI_TIMEOUT_MS"):
         gemini_module.GeminiAIProvider()
+
+
+def test_gemini_isola_uso_de_duas_tentativas_concorrentes(
+    monkeypatch, fake_gemini_client
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    provider = gemini_module.GeminiAIProvider()
+    barrier = Barrier(2)
+
+    def generate_content(*, model, contents):
+        text = contents[-1]["parts"][0]["text"]
+        number = int(text)
+        barrier.wait(timeout=5)
+        return SimpleNamespace(
+            text=text,
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=number,
+                candidates_token_count=number + 1,
+            ),
+        )
+
+    def run(number):
+        return provider.generate_conversation_result([
+            {"role": "user", "content": str(number)},
+        ])
+
+    fake_gemini_client.models.generate_content.side_effect = generate_content
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first, second = executor.map(run, (10, 30))
+
+    assert (first.response, first.usage) == ("10", TokenUsage(10, 11))
+    assert (second.response, second.usage) == ("30", TokenUsage(30, 31))
+    assert not hasattr(provider, "last_usage")

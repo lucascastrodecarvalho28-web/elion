@@ -8,6 +8,8 @@ from elion.core.errors import (
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
+from elion.core.providers.base import ProviderResult
+from elion.core.usage.models import TokenUsage
 from elion.core.recovery.circuit_breaker import CircuitBreaker
 from elion.core.recovery.executor import RecoveryExecutor
 from elion.core.recovery.policy import RecoveryPolicy
@@ -19,14 +21,14 @@ class FakeProvider:
         self.responses = list(responses)
         self.calls = 0
 
-    def generate_conversation(self, conversation):
+    def generate_conversation_result(self, conversation):
         self.calls += 1
         result = self.responses.pop(0)
 
         if isinstance(result, Exception):
             raise result
 
-        return result
+        return result if isinstance(result, ProviderResult) else ProviderResult(result)
 
 
 @pytest.fixture
@@ -567,3 +569,21 @@ def test_resposta_invalida_nao_abre_circuit_breaker(
 
     assert breaker.state.value == "closed"
     assert breaker.failure_count == 0
+
+
+def test_retry_e_fallback_retornam_uso_da_tentativa_que_respondeu(conversation):
+    primary = FakeProvider("primary:model", [
+        ProviderConnectionError("Falha inicial"),
+        ProviderTimeoutError("Falha no retry"),
+    ])
+    fallback = FakeProvider("fallback:model", [
+        ProviderResult("Resposta do fallback", TokenUsage(12, 7)),
+    ])
+
+    result = RecoveryExecutor().execute([primary, fallback], conversation)
+
+    assert primary.calls == 2
+    assert fallback.calls == 1
+    assert result.provider_id == fallback.provider_id
+    assert result.response == "Resposta do fallback"
+    assert result.usage == TokenUsage(12, 7)

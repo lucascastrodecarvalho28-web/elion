@@ -110,6 +110,7 @@ class ElionAssistant:
         execution_provider_id = None
         selected_provider = None
         candidates = ()
+        usage = None
 
         try:
             if self.model_router is not None:
@@ -138,10 +139,6 @@ class ElionAssistant:
             else:
                 selected_provider = self.provider
                 candidates = (selected_provider,)
-
-            for candidate in candidates:
-                if hasattr(candidate, "last_usage"):
-                    candidate.last_usage = None
 
             if self.model_router is None:
                 execution_provider_id = selected_provider.provider_id
@@ -188,23 +185,21 @@ class ElionAssistant:
                 response = result.response
                 execution_provider_id = result.provider_id
 
-                selected_provider = next(
-                    (
-                        candidate
-                        for candidate in candidates
-                        if candidate.provider_id == result.provider_id
-                    ),
-                    None,
-                )
 
-                if selected_provider is None:
+                if not any(
+                    candidate.provider_id == result.provider_id
+                    for candidate in candidates
+                ):
                     raise ProviderResponseError(
                         "O executor retornou um provider desconhecido."
                     )
+                usage = result.usage
             else:
-                response = selected_provider.generate_conversation(
+                attempt = selected_provider.generate_conversation_result(
                     conversation
                 )
+                response = attempt.response
+                usage = attempt.usage
 
                 if not isinstance(response, str) or not response.strip():
                     raise ProviderResponseError(
@@ -229,6 +224,7 @@ class ElionAssistant:
             return "Não foi possível encontrar um modelo de IA disponível para esta tarefa."
 
         except ProviderError as error:
+            usage = getattr(error, "elion_usage", usage)
             error_provider_id = getattr(
                 error,
                 "elion_provider_id",
@@ -237,14 +233,6 @@ class ElionAssistant:
 
             if error_provider_id is not None:
                 execution_provider_id = error_provider_id
-                selected_provider = next(
-                    (
-                        candidate
-                        for candidate in candidates
-                        if candidate.provider_id == error_provider_id
-                    ),
-                    selected_provider,
-                )
 
             self.last_provider_id = execution_provider_id
 
@@ -266,6 +254,7 @@ class ElionAssistant:
             return "Ocorreu um erro ao processar sua solicitação com o provedor de IA."
 
         except Exception as error:
+            usage = getattr(error, "elion_usage", usage)
             error_provider_id = getattr(
                 error,
                 "elion_provider_id",
@@ -284,13 +273,11 @@ class ElionAssistant:
 
                 if matching_provider is not None:
                     execution_provider_id = error_provider_id
-                    selected_provider = matching_provider
                     self.last_provider_id = error_provider_id
 
             raise
 
         finally:
-            usage = getattr(selected_provider, "last_usage", None)
             input_tokens = getattr(usage, "input_tokens", None)
             output_tokens = getattr(usage, "output_tokens", None)
 
