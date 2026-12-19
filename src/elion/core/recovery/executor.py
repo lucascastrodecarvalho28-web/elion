@@ -7,6 +7,7 @@ from elion.core.errors import (
     ProviderResponseError,
     ProviderTimeoutError,
 )
+from elion.core.usage.models import TokenUsage
 from elion.core.recovery.circuit_breaker import CircuitBreaker
 from elion.core.recovery.policy import RecoveryPolicy
 
@@ -15,6 +16,7 @@ from elion.core.recovery.policy import RecoveryPolicy
 class RecoveryResult:
     response: str
     provider_id: str
+    usage: TokenUsage | None = None
 
 
 class RecoveryExecutor:
@@ -64,12 +66,15 @@ class RecoveryExecutor:
             while True:
                 try:
                     last_attempted_provider_id = provider_id
-                    response = provider.generate_conversation(conversation)
+                    attempt = provider.generate_conversation_result(conversation)
+                    response = attempt.response
 
                     if not isinstance(response, str) or not response.strip():
-                        raise ProviderResponseError(
+                        error = ProviderResponseError(
                             "O provedor retornou uma resposta inválida."
                         )
+                        error.elion_usage = attempt.usage
+                        raise error
 
                 except (ProviderConnectionError, ProviderTimeoutError) as error:
                     last_error = error
@@ -106,6 +111,7 @@ class RecoveryExecutor:
                 return RecoveryResult(
                     response=response,
                     provider_id=provider_id,
+                    usage=attempt.usage,
                 )
 
         if last_error is not None:

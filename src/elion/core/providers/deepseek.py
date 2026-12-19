@@ -18,7 +18,7 @@ from elion.core.errors import (
     ProviderResponseError,
 )
 
-from elion.core.providers.base import BaseAIProvider
+from elion.core.providers.base import BaseAIProvider, ProviderResult
 from elion.core.usage.models import TokenUsage
 
 
@@ -46,7 +46,6 @@ class DeepSeekAIProvider(BaseAIProvider):
 
         self.model_name = os.getenv("DEEPSEEK_MODEL", type(self).model_name)
         self.model = self.model_name
-        self.last_usage = None
 
     def generate_response(self, message: str) -> str:
         return self.generate_conversation([
@@ -57,6 +56,12 @@ class DeepSeekAIProvider(BaseAIProvider):
         self,
         messages: list[dict[str, str]],
     ) -> str:
+        return self.generate_conversation_result(messages).response
+
+    def generate_conversation_result(
+        self,
+        messages: list[dict[str, str]],
+    ) -> ProviderResult:
         if not isinstance(messages, list) or not messages:
             raise ValueError("O histórico não pode estar vazio.")
 
@@ -74,9 +79,7 @@ class DeepSeekAIProvider(BaseAIProvider):
 
         return self._generate(messages)
 
-    def _generate(self, messages: list[dict[str, str]]) -> str:
-        self.last_usage = None
-
+    def _generate(self, messages: list[dict[str, str]]) -> ProviderResult:
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -173,9 +176,10 @@ class DeepSeekAIProvider(BaseAIProvider):
             )
 
             if valid_input and valid_output:
-                self.last_usage = TokenUsage(
+                token_usage = TokenUsage(
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                 )
+                return ProviderResult(content, token_usage)
 
-        return content
+        return ProviderResult(content)

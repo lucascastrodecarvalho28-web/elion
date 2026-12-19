@@ -11,7 +11,9 @@ sys.path.insert(
 )
 
 from elion.core.providers.base import BaseAIProvider
+from elion.core.providers.base import ProviderResult
 from elion.core.providers.mock import MockAIProvider
+from elion.core.usage.models import TokenUsage
 from elion.core.assistant import ElionAssistant
 from elion.core.providers.factory import create_provider
 
@@ -246,17 +248,10 @@ def test_assistant_registra_metadados_com_tokens():
     provider = MockAIProvider()
     provider.provider_name = "teste"
     provider.model_name = "modelo-teste"
-    provider.last_usage = None
 
-    def responder(message):
-        provider.last_usage = type(
-            "Usage",
-            (),
-            {"input_tokens": 100, "output_tokens": 50},
-        )()
-        return "Resposta de teste"
-
-    provider.generate_response = responder
+    provider.generate_conversation_result = lambda messages: ProviderResult(
+        "Resposta de teste", TokenUsage(100, 50)
+    )
     assistant = ElionAssistant(provider)
 
     resposta = assistant.process_message("Olá, ELION!")
@@ -290,7 +285,6 @@ def test_assistant_registra_metadados_em_falha():
     provider = MockAIProvider()
     provider.provider_name = "teste"
     provider.model_name = "modelo-teste"
-    provider.last_usage = None
 
     def falhar(message):
         raise ProviderConnectionError("Falha simulada")
@@ -309,17 +303,16 @@ def test_assistant_registra_metadados_em_falha():
 
 def test_assistant_nao_reaproveita_tokens_apos_falha():
     provider = MockAIProvider()
-    provider.last_usage = type(
-        "Usage",
-        (),
-        {"input_tokens": 500, "output_tokens": 200},
-    )()
+    provider.generate_conversation_result = lambda messages: ProviderResult(
+        "Resposta anterior", TokenUsage(500, 200)
+    )
+    assistant = ElionAssistant(provider)
+    assistant.process_message("Solicitação anterior")
 
     def falhar(message):
         raise ProviderConnectionError("Falha simulada")
 
-    provider.generate_response = falhar
-    assistant = ElionAssistant(provider)
+    provider.generate_conversation_result = falhar
 
     assistant.process_message("Nova solicitação")
     metadata = assistant.last_execution_metadata
@@ -329,18 +322,16 @@ def test_assistant_nao_reaproveita_tokens_apos_falha():
     assert metadata.output_tokens is None
 
 def test_assistant_calcula_custo_com_preco_cadastrado():
-    from elion.core.usage.models import ProviderPricing, TokenUsage
+    from elion.core.usage.models import ProviderPricing
     from elion.core.usage.pricing_registry import PricingRegistry
 
     provider = MockAIProvider()
     provider.provider_name = "teste"
     provider.model_name = "modelo-teste"
 
-    def responder(message):
-        provider.last_usage = TokenUsage(1_000_000, 500_000)
-        return "Resposta de teste"
-
-    provider.generate_response = responder
+    provider.generate_conversation_result = lambda messages: ProviderResult(
+        "Resposta de teste", TokenUsage(1_000_000, 500_000)
+    )
 
     registry = PricingRegistry()
     registry.register(
@@ -357,18 +348,15 @@ def test_assistant_calcula_custo_com_preco_cadastrado():
 
 
 def test_assistant_mantem_custo_none_sem_preco():
-    from elion.core.usage.models import TokenUsage
     from elion.core.usage.pricing_registry import PricingRegistry
 
     provider = MockAIProvider()
     provider.provider_name = "teste"
     provider.model_name = "modelo-sem-preco"
 
-    def responder(message):
-        provider.last_usage = TokenUsage(100, 50)
-        return "Resposta sem preço cadastrado"
-
-    provider.generate_response = responder
+    provider.generate_conversation_result = lambda messages: ProviderResult(
+        "Resposta sem preço cadastrado", TokenUsage(100, 50)
+    )
 
     assistant = ElionAssistant(
         provider,
@@ -381,18 +369,16 @@ def test_assistant_mantem_custo_none_sem_preco():
 
 
 def test_assistant_nao_falha_se_calculo_de_custo_der_erro():
-    from elion.core.usage.models import ProviderPricing, TokenUsage
+    from elion.core.usage.models import ProviderPricing
     from elion.core.usage.pricing_registry import PricingRegistry
 
     provider = MockAIProvider()
     provider.provider_name = "teste"
     provider.model_name = "modelo-teste"
 
-    def responder(message):
-        provider.last_usage = TokenUsage(100, 50)
-        return "Resposta preservada"
-
-    provider.generate_response = responder
+    provider.generate_conversation_result = lambda messages: ProviderResult(
+        "Resposta preservada", TokenUsage(100, 50)
+    )
 
     registry = PricingRegistry()
     registry.register(

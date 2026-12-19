@@ -1,5 +1,6 @@
 import pytest
 from elion.core.assistant import ElionAssistant
+from elion.core.providers.base import ProviderResult
 from elion.core.providers.mock import MockAIProvider
 from elion.core.routing.task_profile import TaskProfile
 from elion.core.usage.models import TokenUsage
@@ -16,12 +17,11 @@ class RecordingRouter:
 
 
 class TrackingMockProvider(MockAIProvider):
-    def generate_response(self, message):
-        self.last_usage = TokenUsage(
-            input_tokens=12,
-            output_tokens=8,
+    def generate_conversation_result(self, messages):
+        return ProviderResult(
+            f"Resposta do provider selecionado: {messages[-1]['content']}",
+            TokenUsage(input_tokens=12, output_tokens=8),
         )
-        return f"Resposta do provider selecionado: {message}"
 
 
 def test_assistant_seleciona_provider_pelo_router():
@@ -223,18 +223,17 @@ def test_assistant_registra_provider_que_responde_apos_fallback():
     fallback.provider_name = "fallback"
     fallback.model_name = "model"
 
-    primary.generate_response = MagicMock(
+    primary.generate_conversation_result = MagicMock(
         side_effect=ProviderConnectionError("Falha simulada")
     )
 
-    def responder(message):
-        fallback.last_usage = TokenUsage(
-            input_tokens=20,
-            output_tokens=10,
+    def responder(messages):
+        return ProviderResult(
+            f"Resposta do fallback: {messages[-1]['content']}",
+            TokenUsage(input_tokens=20, output_tokens=10),
         )
-        return f"Resposta do fallback: {message}"
 
-    fallback.generate_response = responder
+    fallback.generate_conversation_result = responder
 
     class MultiProviderRouter:
         def select_candidates_for_task_adaptive(self, profile):
@@ -252,7 +251,7 @@ def test_assistant_registra_provider_que_responde_apos_fallback():
     response = assistant.process_message("Teste de fallback")
 
     assert response == "Resposta do fallback: Teste de fallback"
-    assert primary.generate_response.call_count == 1
+    assert primary.generate_conversation_result.call_count == 1
     assert assistant.last_provider_id == fallback.provider_id
 
     metadata = assistant.last_execution_metadata
@@ -272,16 +271,14 @@ def test_assistant_identifica_ultimo_provider_quando_todos_falham():
     primary = TrackingMockProvider()
     primary.provider_name = "primary"
     primary.model_name = "model"
-    primary.last_usage = TokenUsage(100, 50)
-    primary.generate_response = MagicMock(
+    primary.generate_conversation_result = MagicMock(
         side_effect=ProviderConnectionError("Falha primária")
     )
 
     fallback = TrackingMockProvider()
     fallback.provider_name = "fallback"
     fallback.model_name = "model"
-    fallback.last_usage = TokenUsage(200, 100)
-    fallback.generate_response = MagicMock(
+    fallback.generate_conversation_result = MagicMock(
         side_effect=ProviderConnectionError("Falha no fallback")
     )
 
@@ -301,8 +298,8 @@ def test_assistant_identifica_ultimo_provider_quando_todos_falham():
     response = assistant.process_message("Teste de falha total")
 
     assert response == "Não foi possível conectar ao provedor de IA."
-    assert primary.generate_response.call_count == 1
-    assert fallback.generate_response.call_count == 1
+    assert primary.generate_conversation_result.call_count == 1
+    assert fallback.generate_conversation_result.call_count == 1
 
     assert assistant.last_provider_id == fallback.provider_id
 
@@ -323,12 +320,12 @@ def test_assistant_nao_registra_provider_quando_todos_circuitos_estao_abertos():
     primary = TrackingMockProvider()
     primary.provider_name = "primary"
     primary.model_name = "model"
-    primary.generate_response = MagicMock(return_value="Não deveria executar")
+    primary.generate_conversation_result = MagicMock(return_value=ProviderResult("Não deveria executar"))
 
     fallback = TrackingMockProvider()
     fallback.provider_name = "fallback"
     fallback.model_name = "model"
-    fallback.generate_response = MagicMock(return_value="Não deveria executar")
+    fallback.generate_conversation_result = MagicMock(return_value=ProviderResult("Não deveria executar"))
 
     primary_breaker = CircuitBreaker(failure_threshold=1)
     fallback_breaker = CircuitBreaker(failure_threshold=1)
@@ -355,8 +352,8 @@ def test_assistant_nao_registra_provider_quando_todos_circuitos_estao_abertos():
     response = assistant.process_message("Teste de circuitos abertos")
 
     assert "Não foi possível encontrar um modelo" in response
-    primary.generate_response.assert_not_called()
-    fallback.generate_response.assert_not_called()
+    primary.generate_conversation_result.assert_not_called()
+    fallback.generate_conversation_result.assert_not_called()
 
     assert assistant.last_provider_id is None
     assert assistant.last_execution_metadata.provider_id is None
@@ -379,14 +376,14 @@ def test_assistant_nao_faz_fallback_em_erro_de_autenticacao():
     primary = TrackingMockProvider()
     primary.provider_name = "primary"
     primary.model_name = "model"
-    primary.generate_response = MagicMock(
+    primary.generate_conversation_result = MagicMock(
         side_effect=ProviderAuthenticationError("Autenticação recusada")
     )
 
     fallback = TrackingMockProvider()
     fallback.provider_name = "fallback"
     fallback.model_name = "model"
-    fallback.generate_response = MagicMock(return_value="Não deveria executar")
+    fallback.generate_conversation_result = MagicMock(return_value=ProviderResult("Não deveria executar"))
 
     primary_breaker = CircuitBreaker(failure_threshold=3)
 
@@ -407,8 +404,8 @@ def test_assistant_nao_faz_fallback_em_erro_de_autenticacao():
     response = assistant.process_message("Teste de autenticação")
 
     assert response == "Não foi possível autenticar com o provedor de IA."
-    assert primary.generate_response.call_count == 1
-    fallback.generate_response.assert_not_called()
+    assert primary.generate_conversation_result.call_count == 1
+    fallback.generate_conversation_result.assert_not_called()
 
     assert assistant.last_provider_id == primary.provider_id
 
@@ -435,12 +432,12 @@ def test_assistant_nao_faz_fallback_em_resposta_invalida():
     primary = TrackingMockProvider()
     primary.provider_name = "primary"
     primary.model_name = "model"
-    primary.generate_response = MagicMock(return_value="")
+    primary.generate_conversation_result = MagicMock(return_value=ProviderResult(""))
 
     fallback = TrackingMockProvider()
     fallback.provider_name = "fallback"
     fallback.model_name = "model"
-    fallback.generate_response = MagicMock(return_value="Não deveria executar")
+    fallback.generate_conversation_result = MagicMock(return_value=ProviderResult("Não deveria executar"))
 
     primary_breaker = CircuitBreaker(failure_threshold=3)
 
@@ -461,8 +458,8 @@ def test_assistant_nao_faz_fallback_em_resposta_invalida():
     response = assistant.process_message("Teste de resposta inválida")
 
     assert response == "O provedor de IA retornou uma resposta inválida."
-    assert primary.generate_response.call_count == 1
-    fallback.generate_response.assert_not_called()
+    assert primary.generate_conversation_result.call_count == 1
+    fallback.generate_conversation_result.assert_not_called()
 
     assert assistant.last_provider_id == primary.provider_id
 
@@ -485,16 +482,17 @@ def test_assistant_nao_atribui_metricas_a_provider_errado_em_erro_generico():
     primary = TrackingMockProvider()
     primary.provider_name = "primary"
     primary.model_name = "model"
-    primary.last_usage = TokenUsage(100, 50)
 
     fallback = TrackingMockProvider()
     fallback.provider_name = "fallback"
     fallback.model_name = "model"
-    def fail_after_usage(message):
-        fallback.last_usage = TokenUsage(200, 100)
-        raise ValueError("Erro inesperado")
 
-    fallback.generate_response = MagicMock(
+    def fail_after_usage(messages):
+        error = ValueError("Erro inesperado")
+        error.elion_usage = TokenUsage(200, 100)
+        raise error
+
+    fallback.generate_conversation_result = MagicMock(
         side_effect=fail_after_usage
     )
 

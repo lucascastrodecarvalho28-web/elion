@@ -75,3 +75,13 @@ def test_base_provider_usa_ultima_mensagem_do_usuario():
     ])
 
     assert response == "Resposta: Tudo bem?"
+
+
+def test_resultado_base_preserva_texto_e_retorna_uso_ausente():
+    provider = ConcreteTestProvider()
+    messages = [{"role": "user", "content": "Olá"}]
+
+    result = provider.generate_conversation_result(messages)
+
+    assert result.response == provider.generate_conversation(messages)
+    assert result.usage is None

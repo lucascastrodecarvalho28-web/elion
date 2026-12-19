@@ -1,6 +1,14 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 from elion.core.providers.capabilities import ProviderCapabilities
+from elion.core.usage.models import TokenUsage
+
+
+@dataclass(frozen=True)
+class ProviderResult:
+    response: str
+    usage: TokenUsage | None = None
 
 
 class BaseAIProvider(ABC):
@@ -23,6 +31,16 @@ class BaseAIProvider(ABC):
     def generate_response(self, message: str) -> str:
         """Recebe uma mensagem e retorna uma resposta."""
         pass
+
+    def generate_conversation_result(
+        self,
+        messages: list[dict[str, str]],
+    ) -> ProviderResult:
+        """Retorna o resultado e o uso da mesma tentativa.
+
+        Uma exceção pode informar o uso da tentativa em `elion_usage`.
+        """
+        return ProviderResult(self.generate_conversation(messages))
 
     def generate_conversation(
         self,

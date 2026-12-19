@@ -12,7 +12,7 @@ from elion.core.errors import (
     ProviderRateLimitError,
     ProviderResponseError,
 )
-from elion.core.providers.base import BaseAIProvider
+from elion.core.providers.base import BaseAIProvider, ProviderResult
 from elion.core.usage.models import TokenUsage
 
 
@@ -50,7 +50,6 @@ class GeminiAIProvider(BaseAIProvider):
         )
         self.model_name = os.getenv("GEMINI_MODEL", type(self).model_name)
         self.model = self.model_name
-        self.last_usage = None
 
     def generate_response(self, message: str) -> str:
         return self.generate_conversation([
@@ -61,6 +60,12 @@ class GeminiAIProvider(BaseAIProvider):
         self,
         messages: list[dict[str, str]],
     ) -> str:
+        return self.generate_conversation_result(messages).response
+
+    def generate_conversation_result(
+        self,
+        messages: list[dict[str, str]],
+    ) -> ProviderResult:
         if not isinstance(messages, list) or not messages:
             raise ValueError("O histórico não pode estar vazio.")
 
@@ -86,9 +91,7 @@ class GeminiAIProvider(BaseAIProvider):
 
         return self._generate(contents)
 
-    def _generate(self, contents: list[dict]) -> str:
-        self.last_usage = None
-
+    def _generate(self, contents: list[dict]) -> ProviderResult:
         try:
             response = self.client.models.generate_content(
                 model=self.model,
@@ -168,9 +171,10 @@ class GeminiAIProvider(BaseAIProvider):
             )
 
             if valid_input and valid_output:
-                self.last_usage = TokenUsage(
+                token_usage = TokenUsage(
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                 )
+                return ProviderResult(content, token_usage)
 
-        return content
+        return ProviderResult(content)

@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import sys
 from pathlib import Path
 
@@ -142,10 +144,14 @@ def test_rejeita_conteudo_vazio(provider):
 
 
 def test_usage_ausente_nao_reaproveita_tokens(provider):
-    provider.last_usage = TokenUsage(
-        input_tokens=10,
-        output_tokens=20,
+    create = provider.client.chat.completions.create
+    messages = [{"role": "user", "content": "Olá!"}]
+    create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Resposta anterior"))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=20),
     )
+    previous = provider.generate_conversation_result(messages)
+    assert previous.usage == TokenUsage(10, 20)
 
     response = SimpleNamespace(
         choices=[
@@ -158,9 +164,9 @@ def test_usage_ausente_nao_reaproveita_tokens(provider):
 
     provider.client.chat.completions.create.return_value = response
 
-    provider.generate_response("Olá!")
+    result = provider.generate_conversation_result([{"role": "user", "content": "Olá!"}])
 
-    assert provider.last_usage is None
+    assert result.usage is None
 
 
 def test_usage_invalido_nao_registra_tokens(provider):
@@ -178,9 +184,9 @@ def test_usage_invalido_nao_registra_tokens(provider):
 
     provider.client.chat.completions.create.return_value = response
 
-    provider.generate_response("Olá!")
+    result = provider.generate_conversation_result([{"role": "user", "content": "Olá!"}])
 
-    assert provider.last_usage is None
+    assert result.usage is None
 
 
 def test_modelo_padrao_continua_pro(monkeypatch):
@@ -201,3 +207,29 @@ def test_modelo_flash_pode_ser_configurado(monkeypatch):
 
     assert provider.model == "deepseek-flash"
     assert provider.model_name == "deepseek-flash"
+
+
+def test_deepseek_isola_uso_de_duas_tentativas_concorrentes(provider):
+    barrier = Barrier(2)
+
+    def create(*, messages, **kwargs):
+        text = messages[-1]["content"]
+        number = int(text)
+        barrier.wait(timeout=5)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+            usage=SimpleNamespace(prompt_tokens=number, completion_tokens=number + 1),
+        )
+
+    def run(number):
+        return provider.generate_conversation_result([
+            {"role": "user", "content": str(number)},
+        ])
+
+    provider.client.chat.completions.create.side_effect = create
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first, second = executor.map(run, (10, 30))
+
+    assert (first.response, first.usage) == ("10", TokenUsage(10, 11))
+    assert (second.response, second.usage) == ("30", TokenUsage(30, 31))
+    assert not hasattr(provider, "last_usage")
