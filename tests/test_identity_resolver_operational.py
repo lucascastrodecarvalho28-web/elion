@@ -9,9 +9,6 @@ from elion.core.memory.identity_resolver import resolve_telegram_identity
 from elion.core.memory.postgres_client import create_postgres_connection
 
 
-TEST_DATABASE = "elion_identity_resolver_replay"
-
-
 def test_identity_resolver_operational_role_and_tls(monkeypatch):
     backend_url = os.getenv("ELION_BACKEND_DATABASE_URL")
     admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
@@ -22,21 +19,34 @@ def test_identity_resolver_operational_role_and_tls(monkeypatch):
     if not admin_url:
         pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
 
+    test_database = os.getenv(
+        "ELION_LAB_IDENTITY_DATABASE",
+        "elion_identity_resolver_replay",
+    )
+    app_role = os.getenv(
+        "ELION_LAB_IDENTITY_APP_ROLE",
+        "elion_app_login_probe",
+    )
+    admin_role = os.getenv(
+        "ELION_LAB_IDENTITY_ADMIN_ROLE",
+        "elion_admin",
+    )
+
     backend_parts = urlsplit(backend_url)
     admin_parts = urlsplit(admin_url)
 
     assert backend_parts.hostname == admin_parts.hostname
     assert backend_parts.port == admin_parts.port
 
-    assert backend_parts.username == "elion_app_login_probe"
-    assert admin_parts.username == "elion_admin"
+    assert backend_parts.username == app_role
+    assert admin_parts.username == admin_role
 
     # Direciona ambas as conexões exclusivamente para o banco de replay.
     test_backend_url = urlunsplit(
-        backend_parts._replace(path=f"/{TEST_DATABASE}")
+        backend_parts._replace(path=f"/{test_database}")
     )
     test_admin_url = urlunsplit(
-        admin_parts._replace(path=f"/{TEST_DATABASE}")
+        admin_parts._replace(path=f"/{test_database}")
     )
 
     monkeypatch.setenv(
@@ -81,9 +91,9 @@ def test_identity_resolver_operational_role_and_tls(monkeypatch):
             ).fetchone()
 
             assert identity == (
-                "elion_app_login_probe",
-                "elion_app_login_probe",
-                TEST_DATABASE,
+                app_role,
+                app_role,
+                test_database,
             )
 
             ssl_enabled = connection.execute(
