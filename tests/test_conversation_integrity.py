@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from elion.core.conversation.manager import SessionManager
-from elion.core.conversation.models import ConversationMessage
+from elion.core.conversation.models import ConversationMessage, ConversationSession
 from elion.core.conversation.storage import InMemoryConversationStorage
 from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
 
@@ -40,6 +40,8 @@ def test_concurrent_messages_preserve_complete_pairs(tmp_path):
         for index in range(0, len(history), 2):
             assert history[index].role == "user"
             assert history[index + 1].role == "assistant"
+            number = history[index].content.removeprefix("Mensagem ")
+            assert history[index + 1].content == f"Resposta {number}"
     finally:
         manager.close()
 
@@ -96,3 +98,23 @@ def test_manager_closes_its_storage(tmp_path):
     manager.close()
 
     assert storage._closed is True
+
+
+def test_storage_em_ram_isola_snapshots_na_leitura_e_na_gravacao():
+    storage = InMemoryConversationStorage()
+    session = ConversationSession(user_id="lucas")
+    original = ConversationMessage(role="user", content="Original")
+    session.add_message(original)
+    storage.save_session(session)
+
+    session.user_id = "ana"
+    session.messages.clear()
+    fetched = storage.get_session(session.session_id)
+    assert fetched.user_id == "lucas"
+    assert fetched.messages == [original]
+
+    fetched.user_id = "pedro"
+    fetched.messages.clear()
+    second_read = storage.get_session(session.session_id)
+    assert second_read.user_id == "lucas"
+    assert second_read.messages == [original]

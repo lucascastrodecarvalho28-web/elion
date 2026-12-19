@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from threading import RLock
 
 from elion.core.conversation.models import ConversationSession
@@ -49,11 +50,16 @@ class InMemoryConversationStorage(ConversationStorage):
             existing = self._sessions.get(session.session_id)
             if existing and existing.user_id != session.user_id:
                 raise ValueError("A sessão já pertence a outro usuário.")
-            self._sessions[session.session_id] = session
+            self._sessions[session.session_id] = replace(
+                session, messages=list(session.messages)
+            )
 
     def get_session(self, session_id):
         with self._lock:
-            return self._sessions.get(session_id)
+            session = self._sessions.get(session_id)
+            if session is None:
+                return None
+            return replace(session, messages=list(session.messages))
 
     def get_main_session_id(self, user_id):
         with self._lock:
