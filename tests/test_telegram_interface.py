@@ -285,3 +285,5 @@ def test_factory_cria_aplicacao():
 
     assert application is not None
     assert len(application.handlers[0]) == 1
+    assert application.update_processor.max_concurrent_updates == 1
+    assert bool(application.handlers[0][0].block)
