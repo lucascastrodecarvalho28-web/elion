@@ -1,4 +1,6 @@
+from contextlib import contextmanager
 from threading import RLock
+from weakref import WeakValueDictionary
 
 from elion.core.conversation.models import (
     ConversationMessage,
@@ -27,6 +29,24 @@ class SessionManager:
         self.max_messages = max_messages
         self.storage = storage or InMemoryConversationStorage()
         self._lock = RLock()
+        self._turn_locks = WeakValueDictionary()
+
+    @contextmanager
+    def hold_turn(self, user_id: str, session_id: str):
+        """Serializa operações de uma sessão neste gerenciador."""
+        self._validate_user_id(user_id)
+        self._validate_session_id(session_id)
+        key = (user_id, session_id)
+
+        with self._lock:
+            turn_lock = self._turn_locks.get(key)
+            if turn_lock is None:
+                turn_lock = RLock()
+                self._turn_locks[key] = turn_lock
+
+        # O lock local mantém a entrada viva enquanto houver uso ou espera.
+        with turn_lock:
+            yield
 
     def get_or_create_main_session(
         self,
@@ -65,8 +85,7 @@ class SessionManager:
     ) -> ConversationSession:
         self._validate_user_id(user_id)
 
-        if not isinstance(session_id, str) or not session_id.strip():
-            raise ValueError("session_id não pode ser vazio.")
+        self._validate_session_id(session_id)
 
         with self._lock:
             session = self.storage.get_session(session_id)
@@ -100,7 +119,7 @@ class SessionManager:
         ):
             raise TypeError("Todas as mensagens precisam ser válidas.")
 
-        with self._lock:
+        with self.hold_turn(user_id, session_id), self._lock:
             session = self.get_session(user_id, session_id)
 
             original_messages = list(session.messages)
@@ -135,7 +154,7 @@ class SessionManager:
 
     def delete_session(self, user_id: str, session_id: str) -> bool:
         """Exclui uma sessão somente se pertencer ao usuário."""
-        with self._lock:
+        with self.hold_turn(user_id, session_id), self._lock:
             self.get_session(user_id, session_id)
             return self.storage.delete_session(session_id)
 
@@ -154,3 +173,8 @@ class SessionManager:
     def _validate_user_id(user_id: str) -> None:
         if not isinstance(user_id, str) or not user_id.strip():
             raise ValueError("user_id não pode ser vazio.")
+
+    @staticmethod
+    def _validate_session_id(session_id: str) -> None:
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("session_id não pode ser vazio.")

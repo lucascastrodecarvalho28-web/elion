@@ -1,6 +1,13 @@
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from elion.core.assistant import ElionAssistant
 from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.models import ConversationMessage
 from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
+from elion.core.providers.mock import MockAIProvider
 
 
 def test_session_survives_storage_reopening(tmp_path):
@@ -84,3 +91,43 @@ def test_storage_rejects_session_owner_change(tmp_path):
         pass
 
     storage.close()
+
+
+def test_falha_no_segundo_insert_desfaz_turno_e_libera_sessao(tmp_path):
+    database = tmp_path / "elion.db"
+    storage = SQLiteConversationStorage(str(database))
+    with closing(SessionManager(storage=storage)) as manager:
+        session = manager.get_or_create_main_session("lucas")
+        assistant = ElionAssistant(provider=MockAIProvider(), session_manager=manager)
+        first_response = assistant.process_message("Original", user_id="lucas")
+        original = manager.get_history("lucas", session.session_id)
+        assert [(item.role, item.content) for item in original] == [
+            ("user", "Original"),
+            ("assistant", first_response),
+        ]
+
+        with closing(sqlite3.connect(database)) as connection:
+            connection.execute("""
+                CREATE TRIGGER fail_assistant_insert
+                BEFORE INSERT ON messages
+                WHEN NEW.role = 'assistant'
+                    AND NEW.content = 'Resposta simulada: Rejeitada'
+                BEGIN
+                    SELECT RAISE(ABORT, 'falha simulada no segundo INSERT');
+                END
+            """)
+            connection.commit()
+
+        with pytest.raises(sqlite3.IntegrityError, match="segundo INSERT"):
+            assistant.process_message("Rejeitada", user_id="lucas")
+
+        assert manager.get_history("lucas", session.session_id) == original
+        assert not storage._connection.in_transaction
+
+        accepted = assistant.process_message("Aceita", user_id="lucas")
+        history = manager.get_history("lucas", session.session_id)
+        assert history[:2] == original
+        assert [(item.role, item.content) for item in history[2:]] == [
+            ("user", "Aceita"),
+            ("assistant", accepted),
+        ]

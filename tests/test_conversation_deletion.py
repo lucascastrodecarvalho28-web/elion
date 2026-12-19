@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 import pytest
 
 from elion.core.conversation.manager import SessionManager
@@ -78,3 +81,35 @@ def test_deleting_main_session_allows_recreation(manager_and_storage):
     recreated = manager.get_or_create_main_session("lucas")
 
     assert recreated.session_id != original.session_id
+
+
+def test_excluir_usuario_durante_turno_impede_recriacao_da_sessao(
+    manager_and_storage,
+):
+    manager, storage = manager_and_storage
+    original = manager.get_or_create_main_session("lucas")
+    read_history = Event()
+    resume = Event()
+
+    def finish_turn():
+        with manager.hold_turn("lucas", original.session_id):
+            manager.get_history("lucas", original.session_id)
+            read_history.set()
+            assert resume.wait(timeout=5)
+            manager.add_messages("lucas", original.session_id, [
+                ConversationMessage(role="user", content="Mensagem privada"),
+                ConversationMessage(role="assistant", content="Resposta"),
+            ])
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        turn = executor.submit(finish_turn)
+        try:
+            assert read_history.wait(timeout=5)
+            assert manager.delete_user("lucas")
+        finally:
+            resume.set()
+        with pytest.raises(LookupError, match="Sessão não encontrada"):
+            turn.result(timeout=5)
+
+    assert storage.get_session(original.session_id) is None
+    assert storage.get_main_session_id("lucas") is None

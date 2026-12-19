@@ -159,75 +159,76 @@ class ElionAssistant:
             if self.model_router is None:
                 execution_provider_id = selected_provider.provider_id
 
-            history = self.session_manager.get_history(
-                user_id,
-                session.session_id,
-            )
-
-            memories = ()
-            if (
-                self.memory_repository is not None
-                and owner_id is not None
-            ):
-                try:
-                    active_memories = (
-                        self.memory_repository.list_active_memories(
-                            owner_id
-                        )
-                    )
-                    memories = [
-                        version.content
-                        for _, version in active_memories
-                    ]
-                except Exception:
-                    logger.exception(
-                        "Falha ao consultar memórias ativas."
-                    )
-                    memories = ()
-
-            conversation = self.context_assembly.assemble(
-                history,
-                message,
-                memories=memories,
-            )
-
-            if self.model_router is not None:
-                result = self.recovery_executor.execute(
-                    candidates,
-                    conversation,
+            with self.session_manager.hold_turn(user_id, session.session_id):
+                history = self.session_manager.get_history(
+                    user_id,
+                    session.session_id,
                 )
 
-                response = result.response
-                execution_provider_id = result.provider_id
-
-                if not any(
-                    candidate.provider_id == result.provider_id
-                    for candidate in candidates
+                memories = ()
+                if (
+                    self.memory_repository is not None
+                    and owner_id is not None
                 ):
-                    raise ProviderResponseError(
-                        "O executor retornou um provider desconhecido."
-                    )
-                usage = result.usage
-            else:
-                attempt = selected_provider.generate_conversation_result(
-                    conversation
+                    try:
+                        active_memories = (
+                            self.memory_repository.list_active_memories(
+                                owner_id
+                            )
+                        )
+                        memories = [
+                            version.content
+                            for _, version in active_memories
+                        ]
+                    except Exception:
+                        logger.exception(
+                            "Falha ao consultar memórias ativas."
+                        )
+                        memories = ()
+
+                conversation = self.context_assembly.assemble(
+                    history,
+                    message,
+                    memories=memories,
                 )
-                response = attempt.response
-                usage = attempt.usage
 
-                if not isinstance(response, str) or not response.strip():
-                    raise ProviderResponseError(
-                        "O provedor retornou uma resposta inválida."
+                if self.model_router is not None:
+                    result = self.recovery_executor.execute(
+                        candidates,
+                        conversation,
                     )
 
-            self.session_manager.add_messages(
-                user_id,
-                session.session_id,
-                [
-                    ConversationMessage(role="user", content=message),
-                    ConversationMessage(role="assistant", content=response),
-                ],
-            )
+                    response = result.response
+                    execution_provider_id = result.provider_id
+
+                    if not any(
+                        candidate.provider_id == result.provider_id
+                        for candidate in candidates
+                    ):
+                        raise ProviderResponseError(
+                            "O executor retornou um provider desconhecido."
+                        )
+                    usage = result.usage
+                else:
+                    attempt = selected_provider.generate_conversation_result(
+                        conversation
+                    )
+                    response = attempt.response
+                    usage = attempt.usage
+
+                    if not isinstance(response, str) or not response.strip():
+                        raise ProviderResponseError(
+                            "O provedor retornou uma resposta inválida."
+                        )
+
+                self.session_manager.add_messages(
+                    user_id,
+                    session.session_id,
+                    [
+                        ConversationMessage(role="user", content=message),
+                        ConversationMessage(role="assistant", content=response),
+                    ],
+                )
 
             execution_status = "success"
 
