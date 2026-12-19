@@ -1,9 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 import pytest
 from elion.core.assistant import ElionAssistant
+from elion.core.errors import ProviderAuthenticationError
 from elion.core.providers.base import ProviderResult
 from elion.core.providers.mock import MockAIProvider
 from elion.core.routing.task_profile import TaskProfile
-from elion.core.usage.models import TokenUsage
+from elion.core.usage.models import ProviderPricing, TokenUsage
+from elion.core.usage.pricing_registry import PricingRegistry
 
 
 class RecordingRouter:
@@ -29,10 +34,10 @@ def test_assistant_seleciona_provider_pelo_router():
     router = RecordingRouter(provider)
     assistant = ElionAssistant(model_router=router)
 
-    response = assistant.process_message("Olá, ELION!")
+    result = assistant.process_message_result("Olá, ELION!")
 
-    assert response == "Resposta do provider selecionado: Olá, ELION!"
-    assert assistant.last_provider_id == provider.provider_id
+    assert result.response == "Resposta do provider selecionado: Olá, ELION!"
+    assert result.execution_metadata.provider_id == provider.provider_id
     assert router.received_profile is not None
 
 
@@ -57,9 +62,9 @@ def test_assistant_registra_tokens_do_provider_selecionado():
     router = RecordingRouter(provider)
     assistant = ElionAssistant(model_router=router)
 
-    assistant.process_message("Teste de tokens")
+    result = assistant.process_message_result("Teste de tokens")
 
-    metadata = assistant.last_execution_metadata
+    metadata = result.execution_metadata
 
     assert metadata.provider_id == provider.provider_id
     assert metadata.input_tokens == 12
@@ -74,12 +79,11 @@ def test_assistant_trata_ausencia_de_provider():
 
     assistant = ElionAssistant(model_router=EmptyRouter())
 
-    response = assistant.process_message("Olá, ELION!")
+    result = assistant.process_message_result("Olá, ELION!")
 
-    assert "Não foi possível encontrar um modelo" in response
-    assert assistant.last_provider_id is None
-    assert assistant.last_execution_metadata.provider_id is None
-    assert assistant.last_execution_metadata.status == "error"
+    assert "Não foi possível encontrar um modelo" in result.response
+    assert result.execution_metadata.provider_id is None
+    assert result.execution_metadata.status == "error"
 
 
 def test_assistant_classifica_mensagem_simples_localmente():
@@ -87,11 +91,11 @@ def test_assistant_classifica_mensagem_simples_localmente():
     router = RecordingRouter(provider)
     assistant = ElionAssistant(model_router=router)
 
-    assistant.process_message("Olá, ELION!")
+    result = assistant.process_message_result("Olá, ELION!")
 
-    assert assistant.last_task_interpretation is not None
-    assert assistant.last_task_interpretation.profile.complexity == "simple"
-    assert assistant.last_task_interpretation.needs_ai is False
+    assert result.task_interpretation is not None
+    assert result.task_interpretation.profile.complexity == "simple"
+    assert result.task_interpretation.needs_ai is False
     assert router.received_profile.complexity == "simple"
 
 
@@ -100,10 +104,10 @@ def test_assistant_classifica_comparacao_localmente():
     router = RecordingRouter(provider)
     assistant = ElionAssistant(model_router=router)
 
-    assistant.process_message("Compare Gemini e DeepSeek.")
+    result = assistant.process_message_result("Compare Gemini e DeepSeek.")
 
     assert router.received_profile.complexity == "moderate"
-    assert assistant.last_task_interpretation.needs_ai is False
+    assert result.task_interpretation.needs_ai is False
 
 
 def test_assistant_usa_perfil_neutro_quando_classificacao_e_incerta():
@@ -111,9 +115,9 @@ def test_assistant_usa_perfil_neutro_quando_classificacao_e_incerta():
     router = RecordingRouter(provider)
     assistant = ElionAssistant(model_router=router)
 
-    assistant.process_message("Faça isso para mim.")
+    result = assistant.process_message_result("Faça isso para mim.")
 
-    assert assistant.last_task_interpretation.needs_ai is True
+    assert result.task_interpretation.needs_ai is True
     assert router.received_profile == TaskProfile()
 
 
@@ -127,52 +131,29 @@ def test_assistant_prioriza_perfil_fornecido_manualmente():
         urgency="high",
     )
 
-    assistant.process_message("Olá!", task_profile=profile)
+    result = assistant.process_message_result("Olá!", task_profile=profile)
 
     assert router.received_profile is profile
-    assert assistant.last_task_interpretation is None
+    assert result.task_interpretation is None
 
 
-def test_assistant_limpa_interpretacao_anterior_sem_roteador():
-    from elion.core.task_interpreter import TaskInterpreter
-
+def test_assistant_sem_roteador_nao_interpreta_tarefa():
     provider = TrackingMockProvider()
     assistant = ElionAssistant(provider=provider)
 
-    assistant.last_task_interpretation = TaskInterpreter().interpret(
-        "Explique detalhadamente a arquitetura de um sistema."
-    )
+    result = assistant.process_message_result("Olá!")
 
-    assistant.process_message("Olá!")
-
-    assert assistant.last_task_interpretation is None
+    assert result.task_interpretation is None
 
 
-def make_assistant_com_campos_last_preenchidos():
-    provider = TrackingMockProvider()
-    assistant = ElionAssistant(model_router=RecordingRouter(provider))
+def test_assistant_nao_armazena_campos_last_na_instancia():
+    assistant = ElionAssistant(model_router=RecordingRouter(TrackingMockProvider()))
 
-    assistant.process_message("Olá, ELION!")
+    assistant.process_message_result("Olá, ELION!")
 
-    return assistant, provider
-
-
-def test_assistant_recem_criado_tem_campos_last_none():
-    assistant = ElionAssistant()
-
-    assert assistant.last_provider_id is None
-    assert assistant.last_execution_metadata is None
-    assert assistant.last_task_interpretation is None
-
-
-def test_mensagem_valida_preenche_todos_os_campos_last():
-    assistant, provider = make_assistant_com_campos_last_preenchidos()
-
-    assert assistant.last_provider_id == provider.provider_id
-    assert assistant.last_execution_metadata is not None
-    assert assistant.last_execution_metadata.provider_id == provider.provider_id
-    assert assistant.last_execution_metadata.status == "success"
-    assert assistant.last_task_interpretation is not None
+    assert not hasattr(assistant, "last_provider_id")
+    assert not hasattr(assistant, "last_execution_metadata")
+    assert not hasattr(assistant, "last_task_interpretation")
 
 
 @pytest.mark.parametrize(
@@ -189,23 +170,23 @@ def test_mensagem_valida_preenche_todos_os_campos_last():
         ("Olá", "   ", "Erro: identificador do usuário inválido."),
     ],
 )
-def test_mensagem_invalida_apos_valida_limpa_campos_last(
+def test_mensagem_invalida_apos_valida_tem_resultado_proprio(
     message,
     user_id,
     expected,
 ):
-    assistant, provider = make_assistant_com_campos_last_preenchidos()
+    provider = TrackingMockProvider()
+    assistant = ElionAssistant(model_router=RecordingRouter(provider))
+    valid = assistant.process_message_result("Olá, ELION!")
 
-    assert assistant.last_provider_id == provider.provider_id
-    assert assistant.last_execution_metadata is not None
-    assert assistant.last_task_interpretation is not None
+    invalid = assistant.process_message_result(message, user_id=user_id)
 
-    resposta = assistant.process_message(message, user_id=user_id)
-
-    assert resposta == expected
-    assert assistant.last_provider_id is None
-    assert assistant.last_execution_metadata is None
-    assert assistant.last_task_interpretation is None
+    assert invalid.response == expected
+    assert invalid.execution_metadata is None
+    assert invalid.task_interpretation is None
+    assert valid.execution_metadata.provider_id == provider.provider_id
+    assert valid.execution_metadata.status == "success"
+    assert valid.task_interpretation is not None
 
 
 def test_assistant_registra_provider_que_responde_apos_fallback():
@@ -248,13 +229,12 @@ def test_assistant_registra_provider_que_responde_apos_fallback():
         recovery_executor=executor,
     )
 
-    response = assistant.process_message("Teste de fallback")
+    result = assistant.process_message_result("Teste de fallback")
 
-    assert response == "Resposta do fallback: Teste de fallback"
+    assert result.response == "Resposta do fallback: Teste de fallback"
     assert primary.generate_conversation_result.call_count == 1
-    assert assistant.last_provider_id == fallback.provider_id
 
-    metadata = assistant.last_execution_metadata
+    metadata = result.execution_metadata
     assert metadata.provider_id == fallback.provider_id
     assert metadata.input_tokens == 20
     assert metadata.output_tokens == 10
@@ -295,15 +275,14 @@ def test_assistant_identifica_ultimo_provider_quando_todos_falham():
         recovery_executor=executor,
     )
 
-    response = assistant.process_message("Teste de falha total")
+    result = assistant.process_message_result("Teste de falha total")
 
-    assert response == "Não foi possível conectar ao provedor de IA."
+    assert result.response == "Não foi possível conectar ao provedor de IA."
     assert primary.generate_conversation_result.call_count == 1
     assert fallback.generate_conversation_result.call_count == 1
 
-    assert assistant.last_provider_id == fallback.provider_id
 
-    metadata = assistant.last_execution_metadata
+    metadata = result.execution_metadata
     assert metadata.provider_id == fallback.provider_id
     assert metadata.input_tokens is None
     assert metadata.output_tokens is None
@@ -349,17 +328,16 @@ def test_assistant_nao_registra_provider_quando_todos_circuitos_estao_abertos():
         recovery_executor=executor,
     )
 
-    response = assistant.process_message("Teste de circuitos abertos")
+    result = assistant.process_message_result("Teste de circuitos abertos")
 
-    assert "Não foi possível encontrar um modelo" in response
+    assert "Não foi possível encontrar um modelo" in result.response
     primary.generate_conversation_result.assert_not_called()
     fallback.generate_conversation_result.assert_not_called()
 
-    assert assistant.last_provider_id is None
-    assert assistant.last_execution_metadata.provider_id is None
-    assert assistant.last_execution_metadata.input_tokens is None
-    assert assistant.last_execution_metadata.output_tokens is None
-    assert assistant.last_execution_metadata.status == "error"
+    assert result.execution_metadata.provider_id is None
+    assert result.execution_metadata.input_tokens is None
+    assert result.execution_metadata.output_tokens is None
+    assert result.execution_metadata.status == "error"
 
 
 def test_assistant_nao_faz_fallback_em_erro_de_autenticacao():
@@ -401,15 +379,14 @@ def test_assistant_nao_faz_fallback_em_erro_de_autenticacao():
         recovery_executor=executor,
     )
 
-    response = assistant.process_message("Teste de autenticação")
+    result = assistant.process_message_result("Teste de autenticação")
 
-    assert response == "Não foi possível autenticar com o provedor de IA."
+    assert result.response == "Não foi possível autenticar com o provedor de IA."
     assert primary.generate_conversation_result.call_count == 1
     fallback.generate_conversation_result.assert_not_called()
 
-    assert assistant.last_provider_id == primary.provider_id
 
-    metadata = assistant.last_execution_metadata
+    metadata = result.execution_metadata
     assert metadata.provider_id == primary.provider_id
     assert metadata.input_tokens is None
     assert metadata.output_tokens is None
@@ -455,15 +432,14 @@ def test_assistant_nao_faz_fallback_em_resposta_invalida():
         recovery_executor=executor,
     )
 
-    response = assistant.process_message("Teste de resposta inválida")
+    result = assistant.process_message_result("Teste de resposta inválida")
 
-    assert response == "O provedor de IA retornou uma resposta inválida."
+    assert result.response == "O provedor de IA retornou uma resposta inválida."
     assert primary.generate_conversation_result.call_count == 1
     fallback.generate_conversation_result.assert_not_called()
 
-    assert assistant.last_provider_id == primary.provider_id
 
-    metadata = assistant.last_execution_metadata
+    metadata = result.execution_metadata
     assert metadata.provider_id == primary.provider_id
     assert metadata.input_tokens is None
     assert metadata.output_tokens is None
@@ -512,13 +488,72 @@ def test_assistant_nao_atribui_metricas_a_provider_errado_em_erro_generico():
         recovery_executor=executor,
     )
 
-    with pytest.raises(ValueError, match="Erro inesperado"):
+    with pytest.raises(ValueError, match="Erro inesperado") as caught:
         assistant.process_message("Teste de erro inesperado")
 
-    metadata = assistant.last_execution_metadata
+    metadata = caught.value.elion_execution_metadata
+    assert caught.value.elion_task_interpretation is not None
 
-    assert assistant.last_provider_id == fallback.provider_id
     assert metadata.provider_id == fallback.provider_id
     assert metadata.input_tokens == 200
     assert metadata.output_tokens == 100
     assert metadata.status == "error"
+
+
+@pytest.mark.parametrize("other_message", ["   ", "Compare Gemini e DeepSeek."])
+def test_chamadas_sobrepostas_mantem_metadados_proprios(other_message):
+    provider = TrackingMockProvider()
+    reached_provider = Event()
+    release_provider = Event()
+
+    def generate(messages):
+        if messages[-1]["content"] == "Olá, ELION!":
+            reached_provider.set()
+            assert release_provider.wait(timeout=5)
+            return ProviderResult(
+                "Resposta da primeira chamada", TokenUsage(1_000_000, 500_000)
+            )
+        raise ProviderAuthenticationError("Falha simulada")
+
+    provider.generate_conversation_result = generate
+    registry = PricingRegistry()
+    registry.register(provider.provider_id, ProviderPricing(1.32, 3.96))
+    assistant = ElionAssistant(
+        model_router=RecordingRouter(provider),
+        pricing_registry=registry,
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        future = executor.submit(
+            assistant.process_message_result, "Olá, ELION!", user_id="primeiro"
+        )
+        try:
+            assert reached_provider.wait(timeout=5)
+            other = executor.submit(
+                assistant.process_message_result, other_message, user_id="segundo"
+            ).result(timeout=5)
+            assert not future.done()
+        finally:
+            release_provider.set()
+        first = future.result(timeout=5)
+
+    assert first.response == "Resposta da primeira chamada"
+    assert first.execution_metadata.provider_id == provider.provider_id
+    assert first.execution_metadata.status == "success"
+    assert first.execution_metadata.input_tokens == 1_000_000
+    assert first.execution_metadata.output_tokens == 500_000
+    assert first.execution_metadata.estimated_cost == pytest.approx(3.30)
+    assert first.task_interpretation.profile.complexity == "simple"
+
+    if not other_message.strip():
+        assert other.response == "Por favor, envie uma mensagem."
+        assert other.execution_metadata is None
+        assert other.task_interpretation is None
+    else:
+        assert other.response == "Não foi possível autenticar com o provedor de IA."
+        assert other.execution_metadata.provider_id == provider.provider_id
+        assert other.execution_metadata.status == "error"
+        assert other.execution_metadata.input_tokens is None
+        assert other.execution_metadata.output_tokens is None
+        assert other.execution_metadata.estimated_cost is None
+        assert other.task_interpretation.profile.complexity == "moderate"

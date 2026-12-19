@@ -6,7 +6,7 @@ from elion.core.routing.task_profile import TaskProfile
 from elion.core.task_interpreter import TaskInterpreter, TaskInterpretation
 
 from elion.core.providers.base import BaseAIProvider
-from elion.core.execution.metadata import ExecutionMetadata
+from elion.core.execution.metadata import AssistantResult, ExecutionMetadata
 from elion.core.usage.models import TokenUsage
 from elion.core.usage.pricing_registry import PricingRegistry
 from elion.core.conversation.manager import SessionManager
@@ -60,9 +60,6 @@ class ElionAssistant:
             else ContextAssembly()
         )
         self.memory_repository = memory_repository
-        self.last_provider_id = None
-        self.last_execution_metadata = None
-        self.last_task_interpretation = None
 
     def process_message(
         self,
@@ -72,26 +69,42 @@ class ElionAssistant:
         session_id: str | None = None,
         owner_id: UUID | None = None,
     ) -> str:
-        self.last_provider_id = None
-        self.last_execution_metadata = None
-        self.last_task_interpretation = None
+        """Processa a mensagem e retorna o texto para a interface."""
+        return self.process_message_result(
+            message, task_profile, user_id, session_id, owner_id
+        ).response
 
+    def process_message_result(
+        self,
+        message: str,
+        task_profile: TaskProfile | None = None,
+        user_id: str = "local-user",
+        session_id: str | None = None,
+        owner_id: UUID | None = None,
+    ) -> AssistantResult:
+        """Retorna o texto e os metadados desta chamada.
+
+        Erros inesperados durante a execução são propagados com os
+        metadados e a interpretação da requisição na própria exceção.
+        """
         if not isinstance(message, str):
-            return "Erro: a mensagem precisa ser um texto."
+            return AssistantResult("Erro: a mensagem precisa ser um texto.")
 
         message = message.strip()
 
         if not message:
-            return "Por favor, envie uma mensagem."
+            return AssistantResult("Por favor, envie uma mensagem.")
 
         if len(message) > self.MAX_MESSAGE_LENGTH:
-            return "Sua mensagem ultrapassou o limite de 4.000 caracteres."
+            return AssistantResult(
+                "Sua mensagem ultrapassou o limite de 4.000 caracteres."
+            )
 
         if not isinstance(user_id, str) or not user_id.strip():
-            return "Erro: identificador do usuário inválido."
+            return AssistantResult("Erro: identificador do usuário inválido.")
 
         if owner_id is not None and not isinstance(owner_id, UUID):
-            return "Erro: identificador do proprietário inválido."
+            return AssistantResult("Erro: identificador do proprietário inválido.")
 
         try:
             session = (
@@ -100,10 +113,12 @@ class ElionAssistant:
                 else self.session_manager.get_session(user_id, session_id)
             )
         except (ValueError, LookupError):
-            return "Não foi possível acessar esta sessão de conversa."
+            return AssistantResult(
+                "Não foi possível acessar esta sessão de conversa."
+            )
 
         if self.provider is None and self.model_router is None:
-            return f"Recebi sua mensagem: {message}"
+            return AssistantResult(f"Recebi sua mensagem: {message}")
 
         started_at = perf_counter()
         execution_status = "error"
@@ -111,6 +126,8 @@ class ElionAssistant:
         selected_provider = None
         candidates = ()
         usage = None
+        interpretation: TaskInterpretation | None = None
+        unexpected_error = None
 
         try:
             if self.model_router is not None:
@@ -118,7 +135,6 @@ class ElionAssistant:
                     profile = task_profile
                 else:
                     interpretation = self.task_interpreter.interpret(message)
-                    self.last_task_interpretation = interpretation
 
                     profile = (
                         interpretation.profile
@@ -142,7 +158,6 @@ class ElionAssistant:
 
             if self.model_router is None:
                 execution_provider_id = selected_provider.provider_id
-                self.last_provider_id = execution_provider_id
 
             history = self.session_manager.get_history(
                 user_id,
@@ -185,7 +200,6 @@ class ElionAssistant:
                 response = result.response
                 execution_provider_id = result.provider_id
 
-
                 if not any(
                     candidate.provider_id == result.provider_id
                     for candidate in candidates
@@ -206,8 +220,6 @@ class ElionAssistant:
                         "O provedor retornou uma resposta inválida."
                     )
 
-            self.last_provider_id = execution_provider_id
-
             self.session_manager.add_messages(
                 user_id,
                 session.session_id,
@@ -218,63 +230,26 @@ class ElionAssistant:
             )
 
             execution_status = "success"
-            return response
 
         except LookupError:
-            return "Não foi possível encontrar um modelo de IA disponível para esta tarefa."
+            response = "Não foi possível encontrar um modelo de IA disponível para esta tarefa."
 
         except ProviderError as error:
             usage = getattr(error, "elion_usage", usage)
-            error_provider_id = getattr(
-                error,
-                "elion_provider_id",
-                None,
-            )
-
+            error_provider_id = getattr(error, "elion_provider_id", None)
             if error_provider_id is not None:
                 execution_provider_id = error_provider_id
-
-            self.last_provider_id = execution_provider_id
-
-            if isinstance(error, ProviderAuthenticationError):
-                return "Não foi possível autenticar com o provedor de IA."
-
-            if isinstance(error, ProviderConnectionError):
-                return "Não foi possível conectar ao provedor de IA."
-
-            if isinstance(error, ProviderTimeoutError):
-                return "O provedor de IA demorou demais para responder."
-
-            if isinstance(error, ProviderRateLimitError):
-                return "O provedor de IA atingiu o limite de requisições. Tente novamente mais tarde."
-
-            if isinstance(error, ProviderResponseError):
-                return "O provedor de IA retornou uma resposta inválida."
-
-            return "Ocorreu um erro ao processar sua solicitação com o provedor de IA."
+            response = self._provider_error_response(error)
 
         except Exception as error:
             usage = getattr(error, "elion_usage", usage)
-            error_provider_id = getattr(
-                error,
-                "elion_provider_id",
-                None,
-            )
-
-            if error_provider_id is not None:
-                matching_provider = next(
-                    (
-                        candidate
-                        for candidate in candidates
-                        if candidate.provider_id == error_provider_id
-                    ),
-                    None,
-                )
-
-                if matching_provider is not None:
-                    execution_provider_id = error_provider_id
-                    self.last_provider_id = error_provider_id
-
+            error_provider_id = getattr(error, "elion_provider_id", None)
+            if error_provider_id is not None and any(
+                candidate.provider_id == error_provider_id
+                for candidate in candidates
+            ):
+                execution_provider_id = error_provider_id
+            unexpected_error = error
             raise
 
         finally:
@@ -314,7 +289,7 @@ class ElionAssistant:
                 except (TypeError, ValueError):
                     estimated_cost = None
 
-            self.last_execution_metadata = ExecutionMetadata(
+            metadata = ExecutionMetadata(
                 provider_id=execution_provider_id,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
@@ -325,3 +300,28 @@ class ElionAssistant:
                 ),
                 status=execution_status,
             )
+
+            if unexpected_error is not None:
+                unexpected_error.elion_execution_metadata = metadata
+                unexpected_error.elion_task_interpretation = interpretation
+
+        return AssistantResult(response, metadata, interpretation)
+
+    @staticmethod
+    def _provider_error_response(error: ProviderError) -> str:
+        if isinstance(error, ProviderAuthenticationError):
+            return "Não foi possível autenticar com o provedor de IA."
+
+        if isinstance(error, ProviderConnectionError):
+            return "Não foi possível conectar ao provedor de IA."
+
+        if isinstance(error, ProviderTimeoutError):
+            return "O provedor de IA demorou demais para responder."
+
+        if isinstance(error, ProviderRateLimitError):
+            return "O provedor de IA atingiu o limite de requisições. Tente novamente mais tarde."
+
+        if isinstance(error, ProviderResponseError):
+            return "O provedor de IA retornou uma resposta inválida."
+
+        return "Ocorreu um erro ao processar sua solicitação com o provedor de IA."

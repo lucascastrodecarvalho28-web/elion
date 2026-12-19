@@ -312,13 +312,15 @@ def test_invalid_owner_id_returns_input_error_without_calls(
         memory_repository=repository,
     )
 
-    response = assistant.process_message(
+    result = assistant.process_message_result(
         "Pergunta.",
         user_id="sessao-1",
         owner_id=invalid_owner_id,
     )
 
-    assert response == "Erro: identificador do proprietário inválido."
+    assert result.response == "Erro: identificador do proprietário inválido."
+    assert result.execution_metadata is None
+    assert result.task_interpretation is None
     assert repository.owner_ids == []
     assert provider.conversations == []
 
