@@ -4,3 +4,5 @@ openai>=1.0.0,<3.0.0
 python-telegram-bot==22.8
 supabase==2.32.0
 psycopg[binary]>=3.2,<4.0
+fastapi==0.141.1
+uvicorn==0.52.1
