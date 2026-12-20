@@ -81,8 +81,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - As 2 migrations de autorização pendentes foram aplicadas no remoto pela Supabase CLI; 7 de 7 migrations aplicadas.
 - Validação remota da A2 em 19/12/2026: 13 testes reais aprovados contra o Supabase remoto, com limpeza e zero resíduo.
 - Os demais testes reais não rodaram contra o Supabase remoto. A validação operacional de RLS da consulta da A1 continua pendente.
-- As roles de teste do remoto continuam existentes, sem bypass de RLS. A decisão sobre revogá-las está pendente.
-- As cópias do backup no Drive e no celular estão sem criptografia de arquivo.
+- Os acessos temporários de teste e a proteção das cópias do backup seguem pendentes de decisão do Lucas. Os detalhes ficam fora deste repositório público.
 
 **Validação do Memory Repository em 05/12/2026:**
 - PostgreSQL 17.12.
@@ -318,7 +317,7 @@ O isolamento foi validado para um processo com um `SessionManager` compartilhado
 
 **Última execução completa.** Suíte sem variáveis de banco em 19/12/2026, no fechamento da D2 incorporada à `main` em `7e54dae` pelo PR #31. Foram 984 aprovados, 27 ignorados e 0 falhas. Os 27 ignorados incluem os 14 testes operacionais ou de integração anteriores e os 13 da A2, pulados pela ausência das URLs do laboratório. Entre eles está o teste de integração de `list_active_memories` da A1.1. Teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados em execuções separadas contra o laboratório local e o Supabase remoto.
 
-**Validação do Supabase remoto em 19/12/2026.** Foram aplicadas 7 de 7 migrations e aprovados 13 testes reais da A2, com limpeza e zero resíduo. Outros testes reais ainda não foram executados contra o remoto. O backup próprio com `pg_dump` foi restaurado em laboratório local com as contagens conferidas. As cópias no Drive e no celular estão sem criptografia de arquivo. As roles de teste do remoto seguem sem bypass, com a decisão de revogação pendente. A seção 2.3 registra a auditoria inicial de catálogo e os limites da validação de RLS.
+**Validação do Supabase remoto em 19/12/2026.** Foram aplicadas 7 de 7 migrations e aprovados 13 testes reais da A2, com limpeza e zero resíduo. Outros testes reais ainda não foram executados contra o remoto. O backup próprio com `pg_dump` foi restaurado em laboratório local com as contagens conferidas. Os acessos temporários de teste e a proteção das cópias do backup seguem pendentes de decisão do Lucas. Os detalhes ficam fora deste repositório público. A seção 2.3 registra a auditoria inicial de catálogo e os limites da validação de RLS.
 
 **Validação real do Telegram (19/12/2026):** bot novo `@Elion2lucasbot` criado porque o bot antigo está em outro número ainda não recuperado; Etapa 1 com provedor mock sem banco e resposta de identidade não validada; Etapa 2 com identidade real cadastrada no Supabase remoto e resolvida pelo login operacional, com resposta simulada; Etapa 3 com memória ativa de teste do dono e consulta de memória no remoto sem erro no log, com RLS do login operacional, sem exibição da memória pelo mock; Etapa 4 com fallback validado sem URL de memória e com URL inválida, resposta normal nos dois casos. Conversa com IA real pelo Telegram continua não validada; a prova visível da memória na resposta depende de provedor real, decisão separada. Essas etapas não representam validação operacional de RLS da A1, que continua pendente.
 
@@ -395,7 +394,7 @@ Os testes automatizados não substituem validações de serviços externos, audi
 ## 8. Próximas etapas
 1. Auditar os privilégios efetivos de `elion_backend` e a associação de `elion_memory_login`, considerando `INHERIT=false`, `SET=true` e o princípio do menor privilégio.
 2. Revisar as propriedades de segurança da função `SECURITY DEFINER` do Identity Resolver.
-3. Planejar as validações operacionais remotas pendentes, incluindo RLS da consulta da A1, e decidir sobre a revogação das roles de teste.
+3. Planejar as validações operacionais remotas pendentes, incluindo RLS da consulta da A1.
 4. Planejar a instalação do pgvector e implementar a busca semântica.
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
