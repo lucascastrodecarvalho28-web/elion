@@ -19,6 +19,12 @@ class Device:
     revoked_at: float | None = None
 
 
+@dataclass(frozen=True)
+class Challenge:
+    device_id: UUID
+    nonce: bytes
+
+
 class AuthStorage:
     def __init__(
         self,
@@ -52,6 +58,21 @@ class AuthStorage:
                 )
             """)
 
+            # Os cadastros da A.3.1 permanecem sem chave até novo pareamento.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(devices)")}
+            if "public_key" not in columns:
+                db.execute("ALTER TABLE devices ADD COLUMN public_key BLOB")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS auth_challenges (
+                    nonce BLOB PRIMARY KEY NOT NULL,
+                    device_id TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    purpose TEXT NOT NULL,
+                    public_key BLOB NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+            """)
+
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         # Reserve a escrita antes de consultar validade, tentativas ou consumo.
@@ -68,8 +89,69 @@ class AuthStorage:
                 (str(owner), digest, self.clock() + ttl, attempts),
             )
 
-    def consume_code(self, owner: UUID, digest: bytes | None) -> Device | None:
+    def _issue(self, db, owner: UUID, device_id: UUID, purpose: str, key: bytes) -> Challenge:
+        now = self.clock()
+        db.execute("DELETE FROM auth_challenges WHERE expires_at <= ?", (now,))
+        challenge = Challenge(device_id, secrets.token_bytes(32))
+        db.execute(
+            """INSERT INTO auth_challenges
+               (nonce, device_id, owner_id, purpose, public_key, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (challenge.nonce, str(device_id), str(owner), purpose, key, now + 60),
+        )
+        return challenge
+
+    def registration_challenge(self, owner: UUID, key: bytes) -> Challenge:
         with self._transaction() as db:
+            return self._issue(db, owner, uuid4(), "pair", key)
+
+    def authentication_challenge(self, device_id: UUID) -> Challenge | None:
+        with self._transaction() as db:
+            row = db.execute(
+                """SELECT owner_id, public_key FROM devices WHERE device_id = ?
+                   AND revoked_at IS NULL AND public_key IS NOT NULL""",
+                (str(device_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            return self._issue(db, UUID(row[0]), device_id, "authenticate", row[1])
+
+    def active_key(self, device_id: UUID) -> bytes | None:
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                "SELECT public_key FROM devices WHERE device_id = ? AND revoked_at IS NULL",
+                (str(device_id),),
+            ).fetchone()
+            return row[0] if row else None
+
+    def _consume_challenge(self, db, challenge: Challenge, purpose: str, key: bytes) -> UUID | None:
+        row = db.execute(
+            """DELETE FROM auth_challenges WHERE nonce = ? AND device_id = ?
+               AND purpose = ? AND public_key = ? AND expires_at > ?
+               RETURNING owner_id""",
+            (challenge.nonce, str(challenge.device_id), purpose, key, self.clock()),
+        ).fetchone()
+        return UUID(row[0]) if row else None
+
+    def finish_authentication(self, challenge: Challenge, key: bytes) -> UUID | None:
+        with self._transaction() as db:
+            owner = self._consume_challenge(db, challenge, "authenticate", key)
+            if owner is None:
+                return None
+            # A revogação pode ocorrer durante a verificação da assinatura.
+            active = db.execute(
+                """SELECT 1 FROM devices WHERE device_id = ? AND owner_id = ?
+                   AND public_key = ? AND revoked_at IS NULL""",
+                (str(challenge.device_id), str(owner), key),
+            ).fetchone()
+            return owner if active else None
+
+    def finish_registration(
+        self, owner: UUID, digest: bytes | None, challenge: Challenge, key: bytes
+    ) -> Device | None:
+        with self._transaction() as db:
+            if self._consume_challenge(db, challenge, "pair", key) != owner:
+                return None
             now = self.clock()
             row = db.execute(
                 """SELECT code_hash FROM pairing_codes
@@ -88,10 +170,10 @@ class AuthStorage:
                 return None
 
             db.execute("DELETE FROM pairing_codes WHERE owner_id = ?", (str(owner),))
-            device = Device(uuid4(), owner, now)
+            device = Device(challenge.device_id, owner, now)
             db.execute(
-                "INSERT INTO devices (device_id, owner_id, created_at) VALUES (?, ?, ?)",
-                (str(device.device_id), str(owner), now),
+                "INSERT INTO devices (device_id, owner_id, created_at, public_key) VALUES (?, ?, ?, ?)",
+                (str(device.device_id), str(owner), now, key),
             )
             return device
 
@@ -114,4 +196,6 @@ class AuthStorage:
                    WHERE owner_id = ? AND device_id = ? AND revoked_at IS NULL""",
                 (self.clock(), str(owner), str(device_id)),
             )
+            if result.rowcount:
+                db.execute("DELETE FROM auth_challenges WHERE device_id = ?", (str(device_id),))
             return result.rowcount == 1

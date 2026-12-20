@@ -6,7 +6,8 @@ import re
 import secrets
 from uuid import UUID
 
-from elion.interfaces.api.auth_storage import AuthStorage, Device
+from elion.interfaces.api.auth import public_point, signed_message, valid_challenge, verify
+from elion.interfaces.api.auth_storage import AuthStorage, Challenge, Device
 
 
 CODE_TTL_SECONDS = 300
@@ -33,11 +34,27 @@ class PairingRegistry:
         )
         return "-".join(code[i:i + 4] for i in range(0, 16, 4))
 
-    def pair(self, code: str) -> Device | None:
+    def challenge(self, public_key: bytes) -> Challenge | None:
+        if public_point(public_key) is None:
+            return None
+        return self.storage.registration_challenge(self.owner_id, public_key)
+
+    def pair(
+        self, code: str, public_key: bytes, challenge: Challenge, signature: bytes
+    ) -> Device | None:
+        if not valid_challenge(challenge):
+            return None
+        if not isinstance(code, str) or len(code) > 19 or not code.isprintable():
+            return None
+        # No registro, o corpo assinado é o código em UTF-8. A chave é vinculada
+        # ao desafio no servidor e a prova viaja separadamente do corpo.
+        message = signed_message(challenge, "pair", "POST", "/auth/pair", code.encode("utf-8"))
+        if not verify(public_key, message, signature):
+            return None
         digest = None
-        if isinstance(code, str) and CODE_FORMAT.fullmatch(code):
+        if CODE_FORMAT.fullmatch(code):
             digest = _digest(code)
-        return self.storage.consume_code(self.owner_id, digest)
+        return self.storage.finish_registration(self.owner_id, digest, challenge, public_key)
 
     def list_devices(self) -> list[Device]:
         return self.storage.list_devices(self.owner_id)
