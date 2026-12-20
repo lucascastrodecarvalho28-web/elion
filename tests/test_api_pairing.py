@@ -1,4 +1,6 @@
+import logging
 import re
+import traceback
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
@@ -68,14 +70,40 @@ def test_cinco_erros_bloqueiam_ate_nova_emissao(registry):
     assert registry.pair(registry.issue()) is not None
 
 
-@pytest.mark.parametrize("owner", ["", "inválido", str(UUID(int=0))])
+@pytest.mark.parametrize("owner", [None, "", "inválido", str(UUID(int=0))])
 def test_cli_recusa_sem_vinculo(tmp_path, monkeypatch, owner):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("ELION_PAIRING_OWNER_ID", owner)
+    if owner is None:
+        monkeypatch.delenv("ELION_PAIRING_OWNER_ID", raising=False)
+    else:
+        monkeypatch.setenv("ELION_PAIRING_OWNER_ID", owner)
     with pytest.raises(SystemExit) as error:
         main_pairing.main(["list"])
     assert error.value.code == 2
     assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("command, compact", [("revoke", False), (None, False), ("revoke", True)])
+def test_cli_erro_sem_codigo_na_cadeia(registry, command, compact, capsys, caplog):
+    caplog.set_level(logging.DEBUG)
+    code = registry.issue()
+    raw = code.replace("-", "")
+    argument = raw if compact else code
+    argv = [command, argument] if command else [argument]
+    with pytest.raises(SystemExit) as error:
+        main_pairing.main(argv)
+
+    exc = error.value
+    assert exc.code == 2
+    assert exc.__context__ is None
+    assert exc.__cause__ is None
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Argumentos inválidos. Consulte --help." in output.err
+    for text in (output.err, caplog.text, repr(exc), "".join(traceback.format_exception(exc))):
+        assert code not in text
+        assert raw not in text
+    assert registry.pair(code) is not None
 
 
 def test_cli_emite_apenas_no_terminal_lista_e_revoga(tmp_path, monkeypatch, capsys, caplog):

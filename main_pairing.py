@@ -12,7 +12,14 @@ from elion.interfaces.api.pairing import PairingRegistry
 
 class PairingParser(argparse.ArgumentParser):
     def error(self, message):
-        # O argparse pode repetir um código colado por engano na linha de comando.
+        raise argparse.ArgumentError(None, "Argumentos inválidos.")
+
+    def parse_args(self, args=None, namespace=None):
+        try:
+            return super().parse_args(args, namespace)
+        except argparse.ArgumentError:
+            pass
+        # Fora do except, SystemExit não herda o argumento original pelo contexto.
         super().error("Argumentos inválidos. Consulte --help.")
 
 
