@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import pytest
 
+from test_api_auth import pair_device
+
 from elion.interfaces.api.auth_storage import AuthStorage
 from elion.interfaces.api.pairing import PairingRegistry
 
@@ -39,7 +41,7 @@ def test_consumo_simultaneo_com_conexoes_independentes(path):
 
     def attempt(registry):
         barrier.wait()
-        return registry.pair(code)
+        return pair_device(registry, code)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(attempt, (first, second)))
@@ -57,33 +59,33 @@ def test_falha_ao_inserir_aparelho_restaura_codigo(path):
             BEGIN SELECT RAISE(ABORT, 'falha simulada'); END
         """)
         with pytest.raises(sqlite3.IntegrityError, match="falha simulada"):
-            registry.pair(code)
+            pair_device(registry, code)
         assert registry.list_devices() == []
         db.execute("DROP TRIGGER fail_insert")
     reopened = PairingRegistry(AuthStorage(path), owner)
-    assert reopened.pair(code).owner_id == owner
-    assert reopened.pair(code) is None
+    assert pair_device(reopened, code).owner_id == owner
+    assert pair_device(reopened, code) is None
 
 
 def test_reinicio_preserva_tentativas_consumo_e_revogacao_individual(path):
     owner = uuid4()
     registry = PairingRegistry(AuthStorage(path, clock=lambda: 1000), owner)
-    first = registry.pair(registry.issue())
+    first = pair_device(registry, registry.issue())
     second_code = registry.issue()
-    second = registry.pair(second_code)
+    second = pair_device(registry, second_code)
     other = PairingRegistry(registry.storage, uuid4())
     assert not other.revoke(first.device_id)
     assert other.list_devices() == []
     assert registry.revoke(first.device_id)
     restarted = PairingRegistry(AuthStorage(path, clock=lambda: 1005), owner)
-    assert restarted.pair(second_code) is None
+    assert pair_device(restarted, second_code) is None
     pending = restarted.issue()
     for _ in range(4):
-        assert restarted.pair("inválido") is None
+        assert pair_device(restarted, "inválido") is None
 
     reopened = PairingRegistry(AuthStorage(path, clock=lambda: 1010), owner)
-    assert reopened.pair("inválido") is None
-    assert reopened.pair(pending) is None
+    assert pair_device(reopened, "inválido") is None
+    assert pair_device(reopened, pending) is None
     assert not reopened.revoke(first.device_id)
     devices = {device.device_id: device for device in reopened.list_devices()}
     assert devices[first.device_id].revoked_at == 1000
