@@ -1,8 +1,8 @@
 # Estado Atual do ELION
 
 **Versão:** 0.10
-**Data:** 19/12/2026
-**Status:** Núcleo conversacional implementado; Global Memory e Identity Resolver validados em laboratórios PostgreSQL locais nas rodadas anteriores registradas na seção 2.3; testes de rollback e limpeza do contexto transacional aprovados; canal real do Telegram validado com provedor mock em 19/12/2026 (bot @Elion2lucasbot); v0.10 na main desde 13/12/2026; branch piloto-vibe-code integrada pelo PR #1 (merge commit 5fa3fdf); AGENTS.md na main pelo PR #2 (merge commit a3e4ea6); A5 e A6 na main em 14/12/2026 pelos PR #3 (squash commit 3fa12e9) e PR #4 (squash commit 680f904); A7 na main em 15/12/2026 pelo PR #6 (squash commit 077efe3); A8 na main em 17/12/2026 pelo PR #8 (squash commit 053e3b0); A9 na main em 17/12/2026 pelo PR #10 (squash commit 886f765); A1 concluída em 17/12/2026 nas quatro etapas: A1.1 (PR #12, squash commit c4c6e7d), A1.2 (PR #13, squash commit fa9572a), A1.3 (PR #14, squash commit 6c3d933) e A1.4 (PR #15, squash commit 7b35e22); main em 7b35e22; suíte na main com 859 aprovados, 14 ignorados e 0 falhas; validação operacional de RLS da A1 pendente; A2 concluída em 18/12/2026 nas quatro etapas: A2.1 (PR #17, squash commit 8a07c23), A2.2 (PR #18, squash commit b80f763), A2.3 (PR #19, squash commit fda7c78) e A2.4 (PR #20, squash commit 0241880); main em 0241880; suíte na main com 961 aprovados, 14 ignorados e 0 falhas; ensaio local do Supabase em 18/12/2026 com PostgreSQL 17.12 portátil, 7 migrations aplicadas do zero, catálogo conferido com RLS ligada e forçada nas 7 tabelas e 14 testes reais aprovados; testes reais da A2 integrados pelo PR #22 (merge b9d382d): 13 testes novos, suíte sem banco com 961 aprovados, 27 ignorados e 0 falhas, e 13 aprovados contra o laboratório local com zero resíduo; PR #24 (squash commit dbd1a2f) manteve a suíte sem banco com 961 aprovados, 27 ignorados e 0 falhas; Supabase remoto validado em 19/12/2026: PostgreSQL 17.11, 5 de 7 migrations na auditoria inicial só de leitura, com 6 tabelas de RLS ligada e forçada antes das 2 migrations de autorização (sem nova leitura do catálogo remoto depois), 7 de 7 migrations aplicadas, 13 testes reais da A2 aprovados com zero resíduo, backup pg_dump próprio de 33.972 bytes e prova de restauração aprovada em laboratório local; validação operacional de RLS da A1 pendente; Telegram real validado com provedor mock em 19/12/2026 nas etapas 1 a 4, sem prova visível de memória; conversa com IA real pelo Telegram e validação operacional de RLS da A1 pendentes.
+**Data da atualização pós-D2:** 19/12/2026
+**Status.** D2 concluída nas cinco etapas dos PRs #27 a #31, com a `main` em `7e54dae`. A suíte sem banco do fechamento teve 984 aprovados, 27 ignorados e 0 falhas. As validações do Supabase remoto e do Telegram real com provedor `mock`, realizadas em 19/12/2026, têm seus escopos e limites nas seções 2.3 e 2.4.
 
 ## 1. Situação geral
 
@@ -80,7 +80,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Backup `pg_dump` próprio gerado pelo Session pooler: 33.972 bytes, 92 itens, schemas `elion` e `elion_private`; prova de restauração aprovada em laboratório local, com 6 tabelas, 12 policies e contagens conferidas (1 linha em `elion.elion_users`, 1 em `elion.user_identities` e 0 nas demais).
 - As 2 migrations de autorização pendentes foram aplicadas no remoto pela Supabase CLI; 7 de 7 migrations aplicadas.
 - Validação remota da A2 em 19/12/2026: 13 testes reais aprovados contra o Supabase remoto, com limpeza e zero resíduo.
-- Limite honesto: a validação local e a validação remota da A2 foram feitas nos escopos acima. O canal real do Telegram foi validado em 19/12/2026 com provedor mock, sem conversa com IA real e sem prova visível da memória; a validação operacional de RLS da consulta da A1 continua pendente.
+- Os demais testes reais não rodaram contra o Supabase remoto. A validação operacional de RLS da consulta da A1 continua pendente.
+- Os acessos temporários de teste e a proteção das cópias do backup seguem pendentes de decisão do Lucas. Os detalhes ficam fora deste repositório público.
 
 **Validação do Memory Repository em 05/12/2026:**
 - PostgreSQL 17.12.
@@ -151,7 +152,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Envio do UUID resolvido como `owner_id` ao assistente, separado do `user_id` da sessão.
 - Identidade não cadastrada ou falha no resolvedor continua sem chamar o assistente.
 - Divisão de respostas longas.
-- Processamento assíncrono serializado.
+- O despacho de atualizações do Telegram segue sequencial. A D2 removeu o lock global do handler e o núcleo serializa os turnos por sessão.
 
 **Validação real do Telegram em 19/12/2026:**
 - Bot novo `@Elion2lucasbot` criado em 19/12/2026, porque o bot antigo está em outro número ainda não recuperado.
@@ -159,7 +160,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Etapa 2: identidade real cadastrada no Supabase remoto e resolvida pelo login operacional; o bot respondeu com a resposta simulada do provedor `mock`.
 - Etapa 3: memória ativa de teste criada para o dono; a consulta de memória no Supabase remoto não gerou erro no log, com RLS do login operacional. O provedor `mock` não mostra a memória na resposta.
 - Etapa 4: fallback validado sem `ELION_MEMORY_DATABASE_URL` e com URL de memória inválida; o bot respondeu normalmente nos dois casos.
-- Limite honesto: conversa com IA real pelo Telegram continua não validada; a prova visível da memória na resposta depende de provedor real, decisão separada.
+- A conversa com IA real pelo Telegram, a prova visível de memória na resposta e a validação operacional de RLS da consulta da A1 continuam pendentes.
 
 ### 2.5 Inicialização
 - main_telegram.py.
@@ -170,7 +171,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
-- 961 testes aprovados, 27 ignorados (skipped) e 0 falhas na suíte completa sem variáveis de banco em 19/12/2026, na main, após o PR #24 (squash commit dbd1a2f), a mesma contagem registrada após o PR #22 (merge b9d382d).
+- Suíte completa sem variáveis de banco no fechamento da D2 em 19/12/2026, com a `main` em `7e54dae` após o PR #31. Resultado registrado de 984 aprovados, 27 ignorados e 0 falhas.
 - Os 27 testes ignorados são os 14 operacionais/de integração anteriores e os 13 novos da A2, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução). Eles incluem o teste de integração de `list_active_memories` da A1.1. A ausência de ambiente de laboratório não representa validação operacional bem-sucedida dessas áreas, a validação operacional de RLS da A1 continua pendente, e teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados separadamente contra o laboratório local.
 - Marcos datados da suíte na main:
   - 13/12/2026, após o PR #1 (merge commit 5fa3fdf), v0.10 na main: 760 aprovados, 13 ignorados, 0 falhas.
@@ -214,6 +215,18 @@ As APIs reais ainda dependem de configuração e validação externa.
 - `git diff --check` executado sem erros.
 - Dois novos testes de integração para rollback e limpeza do contexto transacional.
 - Commit local `782b282`; alterações registradas sem push.
+
+### 2.7 D2 concluída em 19/12/2026
+
+| Etapa | PR | Commit na main | Entrega |
+|---|---|---|---|
+| 1 | #27 | `82014d3` | Uso de tokens devolvido por tentativa do provedor. |
+| 2 | #28 | `d4ea806` | Metadados, custo e interpretação por requisição do assistente. |
+| 3 | #29 | `92c306e` | Turnos serializados por sessão e snapshots independentes em RAM, com o esquema SQLite preservado. |
+| 4 | #30 | `32d76c6` | Estado operacional dos provedores sincronizado, com uma sondagem em `HALF_OPEN` e descarte de resultados antigos para atualização do circuito. |
+| 5 | #31 | `7e54dae` | Isolamento dos handlers do Telegram testado com serviços simulados, incluindo cancelamento. Lock global removido e despacho sequencial preservado. |
+
+O isolamento foi validado para um processo com um `SessionManager` compartilhado. Os testes de concorrência da D2 usaram dublês e SQLite temporário.
 
 ## 3. Arquivos relevantes
 - AGENTS.md
@@ -274,7 +287,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 ## 6. Limitações atuais
 - Canal real do Telegram validado em 19/12/2026 com provedor mock; a validação não cobre IA real nem prova visível de memória na resposta.
 - IA real pelo Telegram ainda não validada.
-- Processamento serializado devido a metadados mutáveis compartilhados.
+- O isolamento de turnos da D2 vale dentro de um processo com um `SessionManager` compartilhado. O despacho de atualizações do Telegram permanece sequencial.
 - Global Memory ainda em desenvolvimento.
 - A validação operacional de RLS da consulta de memórias ativas da A1 continua pendente; os testes de integração correspondentes foram ignorados sem as URLs de laboratório.
 - A integração da A2 contra PostgreSQL real foi validada em laboratório local pelo PR #22 e contra o Supabase remoto em 19/12/2026, com 13 testes reais aprovados e zero resíduo.
@@ -302,9 +315,9 @@ As APIs reais ainda dependem de configuração e validação externa.
 
 ## 7. Qualidade e validação
 
-**Última execução completa:** 961 testes aprovados, 27 ignorados (skipped) e 0 falhas na suíte sem banco em 19/12/2026, na main, após o PR #24 (squash commit dbd1a2f), a mesma contagem registrada após o PR #22 (merge b9d382d). Os 27 testes ignorados são os 14 operacionais/de integração anteriores e os 13 novos da A2, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução); eles incluem o teste de integração de `list_active_memories` da A1.1. A ausência de ambiente de laboratório não representa validação operacional bem-sucedida delas, a validação operacional de RLS da A1 continua pendente, e teste ignorado nunca conta como aprovado. Contra o laboratório local, os 13 testes reais da A2 foram aprovados com zero resíduo.
+**Última execução completa.** Suíte sem variáveis de banco em 19/12/2026, no fechamento da D2 incorporada à `main` em `7e54dae` pelo PR #31. Foram 984 aprovados, 27 ignorados e 0 falhas. Os 27 ignorados incluem os 14 testes operacionais ou de integração anteriores e os 13 da A2, pulados pela ausência das URLs do laboratório. Entre eles está o teste de integração de `list_active_memories` da A1.1. Teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados em execuções separadas contra o laboratório local e o Supabase remoto.
 
-**Validação remota do Supabase (19/12/2026):** 13 testes reais da A2 aprovados contra o Supabase remoto, com limpeza e zero resíduo; 7 de 7 migrations aplicadas; auditoria inicial só de leitura, anterior às 2 migrations de autorização, no PostgreSQL 17.11 com 6 tabelas de RLS ligada e forçada e roles `elion_backend` e `elion_identity_resolver` sem super e sem bypass, sem nova leitura do catálogo remoto depois das migrations; backup `pg_dump` próprio com 33.972 bytes e 92 itens, restaurado em laboratório local com 6 tabelas, 12 policies e contagens conferidas. A validação operacional de RLS da A1 continua pendente. O canal real do Telegram foi validado em 19/12/2026 com provedor mock, sem conversa com IA real e sem prova visível de memória na resposta.
+**Validação do Supabase remoto em 19/12/2026.** Foram aplicadas 7 de 7 migrations e aprovados 13 testes reais da A2, com limpeza e zero resíduo. Outros testes reais ainda não foram executados contra o remoto. O backup próprio com `pg_dump` foi restaurado em laboratório local com as contagens conferidas. Os acessos temporários de teste e a proteção das cópias do backup seguem pendentes de decisão do Lucas. Os detalhes ficam fora deste repositório público. A seção 2.3 registra a auditoria inicial de catálogo e os limites da validação de RLS.
 
 **Validação real do Telegram (19/12/2026):** bot novo `@Elion2lucasbot` criado porque o bot antigo está em outro número ainda não recuperado; Etapa 1 com provedor mock sem banco e resposta de identidade não validada; Etapa 2 com identidade real cadastrada no Supabase remoto e resolvida pelo login operacional, com resposta simulada; Etapa 3 com memória ativa de teste do dono e consulta de memória no remoto sem erro no log, com RLS do login operacional, sem exibição da memória pelo mock; Etapa 4 com fallback validado sem URL de memória e com URL inválida, resposta normal nos dois casos. Conversa com IA real pelo Telegram continua não validada; a prova visível da memória na resposta depende de provedor real, decisão separada. Essas etapas não representam validação operacional de RLS da A1, que continua pendente.
 
@@ -381,12 +394,12 @@ Os testes automatizados não substituem validações de serviços externos, audi
 ## 8. Próximas etapas
 1. Auditar os privilégios efetivos de `elion_backend` e a associação de `elion_memory_login`, considerando `INHERIT=false`, `SET=true` e o princípio do menor privilégio.
 2. Revisar as propriedades de segurança da função `SECURITY DEFINER` do Identity Resolver.
-3. Planejar a validação com credenciais definitivas e no Supabase remoto, sem confundir esses resultados com os testes locais.
+3. Planejar as validações operacionais remotas pendentes, incluindo RLS da consulta da A1.
 4. Planejar a instalação do pgvector e implementar a busca semântica.
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
 
-**Fila após a A2 (18/12/2026):**
+**Fila pós-D2 em 19/12/2026**
 - A7 concluída em 15/12/2026 pelo PR #6 (squash commit 077efe3).
 - A8 concluída em 17/12/2026 pelo PR #8 (squash commit 053e3b0).
 - A9 concluída em 17/12/2026 pelo PR #10 (squash commit 886f765).
@@ -394,7 +407,7 @@ Os testes automatizados não substituem validações de serviços externos, audi
 - A2 concluída em 18/12/2026 nas quatro etapas: A2.1 (PR #17, squash commit 8a07c23), A2.2 (PR #18, squash commit b80f763), A2.3 (PR #19, squash commit fda7c78) e A2.4 (PR #20, squash commit 0241880).
 - Supabase remoto validado em 19/12/2026: projeto despausado, PostgreSQL 17.11, 5 de 7 migrations na auditoria inicial só de leitura, anterior às 2 migrations de autorização, com 6 tabelas com RLS ligada e forçada (sem nova leitura do catálogo remoto depois), e 7 de 7 após a Supabase CLI aplicar as 2 migrations de autorização; roles `elion_backend` e `elion_identity_resolver` sem super e sem bypass; backup `pg_dump` próprio pelo Session pooler com 33.972 bytes e 92 itens, restaurado em laboratório local com 6 tabelas, 12 policies e contagens conferidas; 13 testes reais da A2 aprovados contra o remoto com limpeza e zero resíduo; validação operacional de RLS da A1 pendente; Telegram real validado com provedor mock em 19/12/2026 nas etapas 1 a 4, sem conversa com IA real e sem prova visível de memória.
 - Telegram real validado com provedor mock em 19/12/2026 nas etapas 1 a 4, sem conversa com IA real e sem prova visível de memória.
-- Fila seguinte, nesta ordem: D2 (estado mutável compartilhado) antes do app Android; conversa com IA real pelo Telegram e prova visível de memória dependem de decisão separada sobre provedor real.
+- A D2 foi concluída. O próximo item da fila é o app Android, começando por uma ponte ou API simples e um chat mínimo com mascote. Voz fica para depois. O app não deve conter chaves.
 - A2.5 (nova versão e interface explícita) só com aprovação separada.
 
 **Evidência complementar sobre associação de roles em 05/12/2026:**
