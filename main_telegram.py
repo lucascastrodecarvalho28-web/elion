@@ -41,23 +41,21 @@ def iniciar_elion_telegram() -> None:
             f"Opções disponíveis: {', '.join(available_providers)}."
         )
 
-    assistant = None
-    try:
-        with shared_runtime(provider_name) as assistant:
-            application = create_telegram_application(
-                assistant=assistant,
-                token=token,
-                allowed_user_ids=user_ids,
-            )
+    def log_storage_closed() -> None:
+        logger.info("Armazenamento do ELION encerrado.")
 
-            logger.info("ELION iniciando com Telegram.")
-            logger.info("Provedor selecionado: %s", provider_name)
-            logger.info("Memória persistente: SQLite.")
+    with shared_runtime(provider_name, on_storage_closed=log_storage_closed) as assistant:
+        application = create_telegram_application(
+            assistant=assistant,
+            token=token,
+            allowed_user_ids=user_ids,
+        )
 
-            application.run_polling()
-    finally:
-        if assistant is not None:
-            logger.info("Armazenamento do ELION encerrado.")
+        logger.info("ELION iniciando com Telegram.")
+        logger.info("Provedor selecionado: %s", provider_name)
+        logger.info("Memória persistente: SQLite.")
+
+        application.run_polling()
 
 
 if __name__ == "__main__":

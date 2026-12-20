@@ -205,3 +205,33 @@ def test_inicializador_fecha_memoria_se_criacao_do_telegram_falhar(monkeypatch):
             main_telegram.iniciar_elion_telegram()
 
     manager.return_value.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("fail_close", [False, True])
+def test_log_de_encerramento_depende_do_fechamento(monkeypatch, caplog, fail_close):
+    configure_environment(monkeypatch)
+    caplog.set_level("INFO", logger=main_telegram.logger.name)
+    message = "Armazenamento do ELION encerrado."
+    failure = RuntimeError("Falha ao fechar o armazenamento")
+
+    def close():
+        assert message not in caplog.messages
+        if fail_close:
+            raise failure
+
+    storage = Mock()
+    storage.close.side_effect = close
+    with (
+        patch.object(runtime, "SQLiteConversationStorage", return_value=storage),
+        patch.object(main_telegram, "create_telegram_application"),
+    ):
+        if fail_close:
+            with pytest.raises(RuntimeError) as caught:
+                main_telegram.iniciar_elion_telegram()
+            assert caught.value is failure
+            assert message not in caplog.messages
+        else:
+            main_telegram.iniciar_elion_telegram()
+            assert caplog.messages.count(message) == 1
+
+    storage.close.assert_called_once_with()

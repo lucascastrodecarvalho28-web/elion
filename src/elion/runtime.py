@@ -1,8 +1,8 @@
 """Montagem e ciclo de vida do núcleo compartilhado pelas interfaces."""
 
 import os
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from elion.core.assistant import ElionAssistant
 from elion.core.conversation.config import get_database_path
@@ -13,7 +13,11 @@ from elion.core.providers.factory import create_provider
 
 
 @contextmanager
-def shared_runtime(provider_name: str) -> Iterator[ElionAssistant]:
+def shared_runtime(
+    provider_name: str,
+    *,
+    on_storage_closed: Callable[[], None] | None = None,
+) -> Iterator[ElionAssistant]:
     """Abra uma vez por processo e injete o mesmo assistente nas interfaces."""
     provider = create_provider(provider_name)
     storage = SQLiteConversationStorage(get_database_path())
@@ -23,7 +27,7 @@ def shared_runtime(provider_name: str) -> Iterator[ElionAssistant]:
         storage.close()
         raise
 
-    with closing(manager):
+    try:
         repository = None
         if os.getenv("ELION_MEMORY_DATABASE_URL", "").strip():
             repository = MemoryRepository()
@@ -33,3 +37,7 @@ def shared_runtime(provider_name: str) -> Iterator[ElionAssistant]:
             session_manager=manager,
             memory_repository=repository,
         )
+    finally:
+        manager.close()
+        if on_storage_closed is not None:
+            on_storage_closed()
