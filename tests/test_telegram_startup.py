@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 import main_telegram
+from elion import runtime
 
 
 def configure_environment(monkeypatch):
@@ -57,9 +58,9 @@ def test_inicializador_cria_aplicacao_e_fecha_memoria(monkeypatch):
     application = Mock()
 
     with (
-        patch.object(main_telegram, "create_provider", return_value=provider) as create_provider,
-        patch.object(main_telegram, "SQLiteConversationStorage", return_value=storage) as create_storage,
-        patch.object(main_telegram, "SessionManager", return_value=session_manager) as create_manager,
+        patch.object(runtime, "create_provider", return_value=provider) as create_provider,
+        patch.object(runtime, "SQLiteConversationStorage", return_value=storage) as create_storage,
+        patch.object(runtime, "SessionManager", return_value=session_manager) as create_manager,
         patch.object(main_telegram, "create_telegram_application", return_value=application) as create_application,
     ):
         main_telegram.iniciar_elion_telegram()
@@ -68,6 +69,10 @@ def test_inicializador_cria_aplicacao_e_fecha_memoria(monkeypatch):
     create_storage.assert_called_once_with(":memory:")
     create_manager.assert_called_once_with(storage=storage)
     create_application.assert_called_once()
+    kwargs = create_application.call_args.kwargs
+    assert kwargs["allowed_user_ids"] == frozenset({123, 456})
+    assert kwargs["assistant"].provider is provider
+    assert kwargs["assistant"].session_manager is session_manager
 
     application.run_polling.assert_called_once()
     session_manager.close.assert_called_once()
@@ -82,9 +87,9 @@ def test_inicializador_fecha_memoria_se_polling_falhar(monkeypatch):
     application.run_polling.side_effect = RuntimeError("Falha simulada")
 
     with (
-        patch.object(main_telegram, "create_provider", return_value=Mock()),
-        patch.object(main_telegram, "SQLiteConversationStorage", return_value=storage),
-        patch.object(main_telegram, "SessionManager", return_value=session_manager),
+        patch.object(runtime, "create_provider", return_value=Mock()),
+        patch.object(runtime, "SQLiteConversationStorage", return_value=storage),
+        patch.object(runtime, "SessionManager", return_value=session_manager),
         patch.object(main_telegram, "create_telegram_application", return_value=application),
     ):
         with pytest.raises(RuntimeError, match="Falha simulada"):
@@ -104,11 +109,11 @@ def test_inicializador_cria_assistente_com_memory_repository(monkeypatch):
     memory_repository = Mock()
 
     with (
-        patch.object(main_telegram, "create_provider", return_value=provider),
-        patch.object(main_telegram, "SQLiteConversationStorage", return_value=storage),
-        patch.object(main_telegram, "SessionManager", return_value=session_manager),
+        patch.object(runtime, "create_provider", return_value=provider),
+        patch.object(runtime, "SQLiteConversationStorage", return_value=storage),
+        patch.object(runtime, "SessionManager", return_value=session_manager),
         patch.object(
-            main_telegram,
+            runtime,
             "MemoryRepository",
             return_value=memory_repository,
         ) as create_repository,
@@ -137,10 +142,10 @@ def test_inicializador_cria_assistente_sem_memory_repository(monkeypatch):
     application = Mock()
 
     with (
-        patch.object(main_telegram, "create_provider", return_value=provider),
-        patch.object(main_telegram, "SQLiteConversationStorage", return_value=storage),
-        patch.object(main_telegram, "SessionManager", return_value=session_manager),
-        patch.object(main_telegram, "MemoryRepository") as create_repository,
+        patch.object(runtime, "create_provider", return_value=provider),
+        patch.object(runtime, "SQLiteConversationStorage", return_value=storage),
+        patch.object(runtime, "SessionManager", return_value=session_manager),
+        patch.object(runtime, "MemoryRepository") as create_repository,
         patch.object(
             main_telegram,
             "create_telegram_application",
@@ -166,10 +171,10 @@ def test_inicializador_ignora_memory_database_url_em_branco(monkeypatch):
     application = Mock()
 
     with (
-        patch.object(main_telegram, "create_provider", return_value=provider),
-        patch.object(main_telegram, "SQLiteConversationStorage", return_value=storage),
-        patch.object(main_telegram, "SessionManager", return_value=session_manager),
-        patch.object(main_telegram, "MemoryRepository") as create_repository,
+        patch.object(runtime, "create_provider", return_value=provider),
+        patch.object(runtime, "SQLiteConversationStorage", return_value=storage),
+        patch.object(runtime, "SessionManager", return_value=session_manager),
+        patch.object(runtime, "MemoryRepository") as create_repository,
         patch.object(
             main_telegram,
             "create_telegram_application",
@@ -183,3 +188,50 @@ def test_inicializador_ignora_memory_database_url_em_branco(monkeypatch):
     assert assistant.memory_repository is None
     application.run_polling.assert_called_once()
     session_manager.close.assert_called_once()
+
+
+def test_inicializador_fecha_memoria_se_criacao_do_telegram_falhar(monkeypatch):
+    configure_environment(monkeypatch)
+    with (
+        patch.object(runtime, "SessionManager") as manager,
+        patch.object(
+            main_telegram,
+            "create_telegram_application",
+            side_effect=RuntimeError("Falha ao criar Telegram"),
+        ),
+        patch.object(runtime, "SQLiteConversationStorage"),
+    ):
+        with pytest.raises(RuntimeError, match="Falha ao criar Telegram"):
+            main_telegram.iniciar_elion_telegram()
+
+    manager.return_value.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("fail_close", [False, True])
+def test_log_de_encerramento_depende_do_fechamento(monkeypatch, caplog, fail_close):
+    configure_environment(monkeypatch)
+    caplog.set_level("INFO", logger=main_telegram.logger.name)
+    message = "Armazenamento do ELION encerrado."
+    failure = RuntimeError("Falha ao fechar o armazenamento")
+
+    def close():
+        assert message not in caplog.messages
+        if fail_close:
+            raise failure
+
+    storage = Mock()
+    storage.close.side_effect = close
+    with (
+        patch.object(runtime, "SQLiteConversationStorage", return_value=storage),
+        patch.object(main_telegram, "create_telegram_application"),
+    ):
+        if fail_close:
+            with pytest.raises(RuntimeError) as caught:
+                main_telegram.iniciar_elion_telegram()
+            assert caught.value is failure
+            assert message not in caplog.messages
+        else:
+            main_telegram.iniciar_elion_telegram()
+            assert caplog.messages.count(message) == 1
+
+    storage.close.assert_called_once_with()
