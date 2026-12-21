@@ -7,12 +7,15 @@ from elion.core.assistant import ElionAssistant
 from elion.interfaces.api.app import create_app
 
 
-def test_health_e_unica_rota_e_nao_chama_assistente():
+def test_quatro_rotas_e_health_independente():
     assistant = Mock(spec=ElionAssistant)
     app = create_app(assistant)
     assert app.state.assistant is assistant
     assert [(route.path, route.methods) for route in app.routes] == [
-        ("/health", {"GET"})
+        ("/health", {"GET"}),
+        ("/auth/challenge", {"POST"}),
+        ("/auth/pair", {"POST"}),
+        ("/auth/check", {"POST"}),
     ]
 
     async def check_health():
@@ -20,6 +23,10 @@ def test_health_e_unica_rota_e_nao_chama_assistente():
             response = await client.get("/health")
             assert response.status_code == 200
             assert response.json() == {"status": "ok"}
+            for path in ("/chat", "/docs", "/redoc", "/openapi.json"):
+                assert (await client.get(path)).status_code == 404
+            assert (await client.post("/chat")).status_code == 404
+            assert (await client.post("/auth/check")).status_code == 503
 
     asyncio.run(check_health())
     assert assistant.mock_calls == []
