@@ -209,7 +209,7 @@ async def test_chat_falha_interna_sanitizada(registry, monkeypatch, caplog, caps
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
         key = generate_key()
         device = await enroll(http, registry, key)
-        raw = b'{"message":"Oi"}'
+        raw = b'{"request_id":"00000000-0000-4000-8000-000000000001","message":"Oi"}'
         headers = await proof(http, key, raw, device, path="/chat")
         monkeypatch.setattr(assistant, "process_message_result", fail)
         caplog.set_level(logging.DEBUG)
