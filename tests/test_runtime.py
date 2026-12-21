@@ -69,3 +69,21 @@ def test_api_e_handler_telegram_recebem_as_mesmas_instancias():
         assert handler.assistant.session_manager is api.state.assistant.session_manager
         assert handler.assistant.session_manager.storage is assistant.session_manager.storage
         assert handler.assistant.provider is api.state.assistant.provider
+
+
+def test_falha_secundaria_de_fechamento_preserva_erro_inicial(caplog):
+    original = RuntimeError("inicial")
+    with (
+        patch.object(runtime, "SQLiteConversationStorage") as storage,
+        pytest.raises(RuntimeError) as caught,
+    ):
+        close = storage.return_value.close
+        close.side_effect = OSError("detalhe-privado")
+        with runtime.shared_runtime("mock"):
+            raise original
+    close.assert_called_once_with()
+    assert caught.value is original
+    assert caught.value.__context__ is caught.value.__cause__ is None
+    assert "Falha secundária" in caplog.text
+    assert "OSError" in caplog.text
+    assert "detalhe-privado" not in caplog.text

@@ -7,10 +7,20 @@ from functools import partial
 
 import uvicorn
 from starlette.responses import JSONResponse
+from telegram.ext import Application
 
 from elion.interfaces.telegram import WorkRejected
 
 logger = logging.getLogger(__name__)
+
+
+class JointFailure(RuntimeError):
+    """Diagnóstico sem a mensagem ou o objeto da exceção da biblioteca."""
+
+    def __init__(self, stage, classification):
+        self.stage = stage
+        self.classification = classification
+        super().__init__(f"ELION conjunto: falha em {stage} ({classification}).")
 
 
 class WorkTracker:
@@ -88,10 +98,12 @@ class JointServer(uvicorn.Server):
 
     async def main_loop(self):
         # O Uvicorn chama main_loop somente após vincular a porta.
+        self.stage = "Telegram.start_polling"
         await self.application.updater.start_polling()
         self.polling = True
         if not self.should_exit:
             self.tracker.accepting = True
+            self.stage = "Uvicorn.main_loop"
             await super().main_loop()
 
     async def cleanup(self, operation, callback):
@@ -119,10 +131,30 @@ class JointServer(uvicorn.Server):
             await self.cleanup("HTTP", partial(super().shutdown, sockets=sockets))
 
     async def run_joint(self):
+        self.stage = "Telegram.initialize"
+        try:
+            return await self._run_joint()
+        except (Exception, SystemExit) as exc:
+            failure = JointFailure(self.stage, type(exc).__name__)
+        # Fora do except para não reter a exceção original em __context__.
+        raise failure
+
+    async def _run_joint(self):
         app = self.application
         async with AsyncExitStack() as stack:
             stack.push_async_callback(self.cleanup, "Telegram", app.shutdown)
-            await app.initialize()
+            try:
+                await app.initialize()
+            except BaseException:
+                # PTB 22.8: Application.shutdown é inerte antes do fim de initialize.
+                # Bot.shutdown consulta o estado dos transportes mesmo se getMe falhou.
+                if isinstance(app, Application):
+                    if app.updater:
+                        await self.cleanup("Updater", app.updater.shutdown)
+                    await self.cleanup("processador", app.update_processor.shutdown)
+                    await self.cleanup("Bot", app.bot.shutdown)
+                raise
+            self.stage = "Telegram.start"
             stack.push_async_callback(self.cleanup, "trabalhos", self.tracker.drain)
             try:
                 await app.start()
@@ -130,10 +162,12 @@ class JointServer(uvicorn.Server):
                 if app.running:
                     stack.push_async_callback(self.cleanup, "processamento Telegram", app.stop)
             stack.push_async_callback(self.shutdown)
+            self.stage = "Uvicorn.serve"
             await self.serve()
             if not self.started:
                 raise RuntimeError("Servidor HTTP não iniciou.")
         if self.cleanup_failures:
+            self.stage = "encerrar interfaces"
             raise RuntimeError("Falha ao encerrar as interfaces do ELION.")
         if self.cancelled_during_cleanup:
             raise asyncio.CancelledError

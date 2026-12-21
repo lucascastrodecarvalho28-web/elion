@@ -8,7 +8,9 @@ import uvicorn
 from httpx import ASGITransport, AsyncClient
 
 from elion.interfaces.api.app import create_app
-from elion.interfaces.server_lifecycle import AdmissionMiddleware, JointServer, WorkTracker
+from elion.interfaces.server_lifecycle import (
+    AdmissionMiddleware, JointFailure, JointServer, WorkTracker,
+)
 from elion.interfaces.telegram import TelegramInterface, WorkRejected
 
 
@@ -103,7 +105,8 @@ async def test_falha_parcial_preserva_origem(setup, stage, cleanup):
         patch.setattr(target, name, AsyncMock(side_effect=failure))
         with pytest.raises(RuntimeError) as caught:
             await server.run_joint()
-    assert caught.value is failure
+    assert caught.value.classification == type(failure).__name__
+    assert caught.value.__context__ is None
     assert [e for e in events if e.endswith("stop") or e == "shutdown"] == cleanup
     assert not server.tracker.accepting
 
@@ -114,9 +117,10 @@ async def test_falha_de_limpeza_nao_oculta_falha_inicial(setup, caplog):
     failure = OSError("inicial")
     server.application.updater.start_polling.side_effect = failure
     server.application.stop.side_effect = RuntimeError("detalhe-ficticio")
-    with pytest.raises(OSError) as caught:
+    with pytest.raises(JointFailure) as caught:
         await server.run_joint()
-    assert caught.value is failure
+    assert caught.value.classification == type(failure).__name__
+    assert caught.value.__context__ is None
     assert "detalhe-ficticio" not in caplog.text
     assert "processamento Telegram" in caplog.text
     assert events[-1] == "shutdown"
@@ -217,3 +221,76 @@ async def test_drenagem_de_trabalho_http_cancelado():
     work.set_result(200)
     await asyncio.wait_for(tracker.drain(), 5)
     assert not tracker.pending
+
+
+@pytest.mark.parametrize("entry", ["run_joint", "main", "main_close_failure"])
+def test_telegram_real_401_fecha_transportes_sem_expor_detalhes(entry, monkeypatch, caplog):
+    import traceback
+
+    from telegram.ext import Application
+    from telegram.request import BaseRequest
+
+    import main_server
+    from elion.runtime import SessionManager
+
+    events = []
+    marker = "ficticio-A41-apenas-teste"
+
+    class Transport(BaseRequest):
+        read_timeout = 1
+
+        def __init__(self, name):
+            self.name = name
+
+        async def initialize(self):
+            events.append(("open", self.name))
+
+        async def shutdown(self):
+            events.append(("close", self.name))
+
+        async def do_request(self, url, method, **kwargs):
+            assert url.endswith("/getMe")
+            events.append(("getMe", self.name))
+            return 401, b'{"ok":false,"error_code":401,"description":"Unauthorized"}'
+
+    application = (
+        Application.builder()
+        .token("123:" + marker)
+        .request(Transport("api"))
+        .get_updates_request(Transport("updates"))
+        .build()
+    )
+    monkeypatch.setenv("ELION_DATABASE_PATH", ":memory:")
+    monkeypatch.delenv("ELION_MEMORY_DATABASE_URL", raising=False)
+    monkeypatch.setattr(main_server, "local_registry", lambda: None)
+    monkeypatch.setattr(main_server, "telegram_settings", lambda: ("fake", {123}))
+    monkeypatch.setattr(main_server, "create_telegram_application", lambda *a, **kw: application)
+    if entry == "main_close_failure":
+        close = SessionManager.close
+
+        def fail_close(manager):
+            close(manager)
+            raise OSError("secundario-" + marker)
+
+        monkeypatch.setattr(SessionManager, "close", fail_close)
+
+    with pytest.raises(JointFailure) as caught:
+        if entry == "run_joint":
+            config = uvicorn.Config(create_app(Mock()), log_config=None)
+            asyncio.run(JointServer(config, application, WorkTracker()).run_joint())
+        else:
+            main_server.main(joint=True)
+
+    assert sorted(events[:2]) == [("open", "api"), ("open", "updates")]
+    assert events[2] == ("getMe", "api")
+    assert sorted(events[3:]) == [("close", "api"), ("close", "updates")]
+    error = caught.value
+    assert error.stage == "Telegram.initialize"
+    assert error.classification == "InvalidToken"
+    assert error.__cause__ is error.__context__ is None
+    assert marker not in repr(error) + str(error)
+    assert marker not in "".join(traceback.format_exception(error))
+    assert marker not in caplog.text
+    if entry == "main_close_failure":
+        assert "Falha secundária" in caplog.text
+        assert "OSError" in caplog.text

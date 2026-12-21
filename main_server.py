@@ -13,7 +13,9 @@ from elion.core.security.logging import install_secret_redaction
 from elion.interfaces.api.app import create_app
 from elion.interfaces.api.auth_storage import AuthStorage
 from elion.interfaces.api.pairing import PairingRegistry
-from elion.interfaces.server_lifecycle import AdmissionMiddleware, JointServer, WorkTracker
+from elion.interfaces.server_lifecycle import (
+    AdmissionMiddleware, JointFailure, JointServer, WorkTracker,
+)
 from elion.interfaces.telegram import create_telegram_application
 from elion.runtime import shared_runtime
 from main_telegram import telegram_settings
@@ -32,6 +34,18 @@ def local_registry() -> PairingRegistry | None:
 
 def main(*, joint: bool = False) -> None:
     install_secret_redaction()
+    try:
+        return _serve(joint)
+    except JointFailure:
+        raise
+    except Exception as exc:
+        if not joint:
+            raise
+        failure = JointFailure("montagem ou fechamento do runtime", type(exc).__name__)
+    raise failure
+
+
+def _serve(joint: bool) -> None:
     options = dict(host="127.0.0.1", port=8000, workers=1, access_log=False)
     with shared_runtime("mock") as assistant:
         app = create_app(assistant, local_registry())
@@ -55,6 +69,9 @@ def cli() -> int:
     args = parser.parse_args()
     try:
         main(joint=args.joint)
+    except JointFailure as exc:
+        logging.error("%s", exc)
+        return 1
     except Exception as exc:
         logging.error("Falha no servidor ELION (%s).", type(exc).__name__)
         return 1
