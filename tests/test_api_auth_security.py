@@ -2,6 +2,7 @@ import asyncio
 import logging
 import sqlite3
 from threading import Event, Lock
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -10,6 +11,8 @@ from fastapi.exceptions import RequestValidationError
 from httpx import ASGITransport, AsyncClient
 
 from elion.interfaces.api import auth_routes
+from elion.interfaces.api import app as app_module
+from elion.interfaces.api.app import create_app
 
 from test_api_auth import generate_key, public_bytes
 from test_api_auth_routes import anyio_backend, client, enroll, proof, registry
@@ -79,6 +82,144 @@ async def test_validacao_sem_eco_de_segredo(client, caplog, capsys):
     assert response.status_code == 400
     assert MARKER not in response.text + caplog.text + str(capsys.readouterr())
     assert response.json() == {"detail": "Requisição inválida."}
+
+
+async def test_health_falha_interna_sanitizada(client, monkeypatch, caplog, capsys):
+    def fail():
+        raise RuntimeError(MARKER)
+
+    monkeypatch.setattr(app_module, "HealthResponse", fail)
+    caplog.set_level(logging.DEBUG)
+
+    response = await client.get("/health")
+
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "Erro interno."}
+    assert MARKER not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
+
+
+async def test_rota_desconhecida_sanitizada_sem_eco(client, caplog, capsys):
+    caplog.set_level(logging.DEBUG)
+    response = await client.post(
+        "/desconhecida?x=" + MARKER,
+        headers={"X-Elion-Signature": MARKER},
+        content=MARKER.encode(),
+    )
+
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "Rota inexistente."}
+    server_logs = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if not record.name.startswith("httpx")
+    )
+    assert MARKER not in response.text + repr(response.headers) + server_logs + str(capsys.readouterr())
+
+
+async def test_rota_fora_da_ponte_falha_sanitizada(registry, caplog, capsys):
+    app = create_app(Mock(), registry)
+
+    @app.get("/extra")
+    async def extra():
+        raise RuntimeError(MARKER)
+
+    caplog.set_level(logging.DEBUG)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        response = await http.get("/extra")
+
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "Erro interno."}
+    assert MARKER not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("path, status", [
+    ("/auth/challenge", 400),
+    ("/auth/pair", 400),
+    ("/auth/check", 400),
+    ("/chat", 401),
+])
+async def test_entrada_e_assinatura_sem_eco(client, caplog, capsys, path, status):
+    caplog.set_level(logging.DEBUG)
+    headers = {
+        "X-Elion-Device-Id": MARKER,
+        "X-Elion-Challenge": MARKER,
+        "X-Elion-Signature": MARKER,
+        "X-Elion-Public-Key": MARKER,
+    }
+
+    response = await client.post(path, headers=headers, content=MARKER.encode())
+
+    assert response.status_code == status
+    assert response.headers["cache-control"] == "no-store"
+    expected = "Requisição inválida." if status == 400 else "Autenticação recusada."
+    assert response.json() == {"detail": expected}
+    assert MARKER not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
+
+
+async def test_pair_falha_interna_sanitizada(client, registry, monkeypatch, caplog, capsys):
+    key = generate_key()
+    code = registry.issue().encode()
+    headers = await proof(client, key, code)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(MARKER)
+
+    monkeypatch.setattr(registry, "pair", fail)
+    caplog.set_level(logging.DEBUG)
+    response = await client.post("/auth/pair", headers=headers, content=code)
+
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "Erro interno."}
+    assert MARKER not in response.text + caplog.text + str(capsys.readouterr())
+
+
+async def test_check_falha_interna_sanitizada(client, registry, monkeypatch, caplog, capsys):
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    headers = await proof(client, key, b"", device)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(MARKER)
+
+    monkeypatch.setattr(auth_routes, "authenticate", fail)
+    caplog.set_level(logging.DEBUG)
+    response = await client.post("/auth/check", headers=headers)
+
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "Erro interno."}
+    assert MARKER not in response.text + caplog.text + str(capsys.readouterr())
+
+
+async def test_chat_falha_interna_sanitizada(registry, monkeypatch, caplog, capsys):
+    assistant = Mock()
+    app = create_app(assistant, registry)
+    marker = MARKER
+    calls = 0
+
+    def fail(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise RuntimeError(marker)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        key = generate_key()
+        device = await enroll(http, registry, key)
+        raw = b'{"message":"Oi"}'
+        headers = await proof(http, key, raw, device, path="/chat")
+        monkeypatch.setattr(assistant, "process_message_result", fail)
+        caplog.set_level(logging.DEBUG)
+        response = await http.post("/chat", headers=headers, content=raw)
+
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "Erro interno."}
+    assert calls == 1
+    assert marker not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
 
 
 def client_with_dependency(registry, dependency):
