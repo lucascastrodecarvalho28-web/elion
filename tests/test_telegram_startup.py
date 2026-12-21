@@ -235,3 +235,12 @@ def test_log_de_encerramento_depende_do_fechamento(monkeypatch, caplog, fail_clo
             assert caplog.messages.count(message) == 1
 
     storage.close.assert_called_once_with()
+
+
+def test_configuracao_compartilhada_independe_do_provedor(monkeypatch):
+    configure_environment(monkeypatch)
+    monkeypatch.delenv("ELION_PROVIDER", raising=False)
+    with patch.object(main_telegram, "shared_runtime") as runtime_factory:
+        _, users = main_telegram.telegram_settings()
+    assert users == frozenset({123, 456})
+    runtime_factory.assert_not_called()

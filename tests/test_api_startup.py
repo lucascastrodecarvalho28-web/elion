@@ -70,3 +70,47 @@ def test_conexoes_de_autenticacao_fechadas_inclusive_em_falha(monkeypatch, fail)
     for db in connections:
         with pytest.raises(sqlite3.ProgrammingError):
             db.execute("SELECT 1")
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_montagem_conjunta_usa_um_runtime_e_fecha_uma_vez(fail):
+    from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
+
+    storage = SQLiteConversationStorage(":memory:")
+    with (
+        patch.object(main_server, "telegram_settings", return_value=("ficticio", {123})),
+        patch.object(main_server, "shared_runtime", wraps=shared_runtime) as runtime,
+        patch("elion.runtime.SQLiteConversationStorage", return_value=storage) as create_storage,
+        patch.object(storage, "close", wraps=storage.close) as close,
+        patch.object(main_server, "create_telegram_application") as telegram,
+        patch.object(main_server.uvicorn, "Config") as config,
+        patch.object(main_server.JointServer, "run_joint") as run,
+    ):
+        if fail:
+            run.side_effect = RuntimeError("falha")
+            with pytest.raises(RuntimeError, match="falha"):
+                main_server.main(joint=True)
+        else:
+            main_server.main(joint=True)
+    runtime.assert_called_once_with("mock")
+    create_storage.assert_called_once_with(":memory:")
+    run.assert_awaited_once()
+    api = config.call_args.args[0]
+    config.assert_called_once_with(api, host="127.0.0.1", port=8000, workers=1, access_log=False)
+    assert telegram.call_args.args[0] is api.state.assistant
+    assert api.state.assistant.session_manager.storage is storage
+    close.assert_called_once_with()
+    assert storage._closed
+
+
+@pytest.mark.parametrize("component", ["create_app", "create_telegram_application"])
+def test_falha_na_montagem_conjunta_fecha_runtime(component):
+    with (
+        patch.object(main_server, "telegram_settings", return_value=("ficticio", {123})),
+        patch.object(main_server, component, side_effect=RuntimeError("montagem")) as factory,
+        patch.object(main_server.JointServer, "run_joint") as run,
+        pytest.raises(RuntimeError, match="montagem"),
+    ):
+        main_server.main(joint=True)
+    assert factory.call_args.args[0].session_manager.storage._closed
+    run.assert_not_called()

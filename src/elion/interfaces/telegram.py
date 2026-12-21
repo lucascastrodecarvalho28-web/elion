@@ -20,6 +20,10 @@ from elion.core.memory.identity_resolver import (
 logger = logging.getLogger(__name__)
 
 
+class WorkRejected(Exception):
+    """O processo já está encerrando e não aceita outro trabalho."""
+
+
 def parse_allowed_user_ids(value: str) -> frozenset[int]:
     """Converte IDs separados por vírgula em um conjunto imutável."""
     if not isinstance(value, str) or not value.strip():
@@ -84,6 +88,7 @@ class TelegramInterface:
         assistant: ElionAssistant,
         allowed_user_ids: frozenset[int],
         identity_resolver: Callable[[str], UUID | None] | None = None,
+        run_work=asyncio.to_thread,
     ):
         if not isinstance(assistant, ElionAssistant):
             raise TypeError("É necessário fornecer um ElionAssistant.")
@@ -106,6 +111,7 @@ class TelegramInterface:
         ):
             raise ValueError("A lista contém IDs de usuário inválidos.")
 
+        self.run_work = run_work
         self.assistant = assistant
         self.allowed_user_ids = user_ids
         self.identity_resolver = (
@@ -141,10 +147,12 @@ class TelegramInterface:
             return
 
         try:
-            internal_user_id = await asyncio.to_thread(
+            internal_user_id = await self.run_work(
                 self.identity_resolver,
                 str(user.id),
             )
+        except WorkRejected:
+            return
         except Exception:
             logger.exception(
                 "Falha ao validar identidade do usuário Telegram."
@@ -165,7 +173,7 @@ class TelegramInterface:
         try:
             # O núcleo mantém o lock da sessão até a thread concluir o turno,
             # mesmo que o handler seja cancelado durante a espera.
-            response = await asyncio.to_thread(
+            response = await self.run_work(
                 self.assistant.process_message,
                 text,
                 user_id=user_id,
@@ -174,6 +182,8 @@ class TelegramInterface:
 
             parts = split_message(response)
 
+        except WorkRejected:
+            return
         except Exception:
             logger.exception(
                 "Erro ao processar mensagem recebida pelo Telegram."
@@ -202,6 +212,9 @@ def create_telegram_application(
     assistant: ElionAssistant,
     token: str,
     allowed_user_ids: frozenset[int],
+    *,
+    identity_resolver: Callable[[str], UUID | None] | None = None,
+    run_work=asyncio.to_thread,
 ) -> Application:
     """Monta a aplicação Telegram sem iniciar a conexão."""
 
@@ -211,6 +224,8 @@ def create_telegram_application(
     interface = TelegramInterface(
         assistant=assistant,
         allowed_user_ids=allowed_user_ids,
+        identity_resolver=identity_resolver,
+        run_work=run_work,
     )
 
     application = Application.builder().token(token).build()

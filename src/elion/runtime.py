@@ -1,5 +1,6 @@
 """Montagem e ciclo de vida do núcleo compartilhado pelas interfaces."""
 
+import logging
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -21,13 +22,11 @@ def shared_runtime(
     """Abra uma vez por processo e injete o mesmo assistente nas interfaces."""
     provider = create_provider(provider_name)
     storage = SQLiteConversationStorage(get_database_path())
+    resource = storage
+    failed = True
     try:
         manager = SessionManager(storage=storage)
-    except BaseException:
-        storage.close()
-        raise
-
-    try:
+        resource = manager
         repository = None
         if os.getenv("ELION_MEMORY_DATABASE_URL", "").strip():
             repository = MemoryRepository()
@@ -37,7 +36,15 @@ def shared_runtime(
             session_manager=manager,
             memory_repository=repository,
         )
+        failed = False
     finally:
-        manager.close()
-        if on_storage_closed is not None:
-            on_storage_closed()
+        try:
+            resource.close()
+            if on_storage_closed is not None:
+                on_storage_closed()
+        except Exception as exc:
+            if not failed:
+                raise
+            logging.getLogger(__name__).error(
+                "Falha secundária ao encerrar o runtime (%s).", type(exc).__name__
+            )

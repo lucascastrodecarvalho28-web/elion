@@ -51,3 +51,39 @@ def test_falha_na_montagem_fecha_sqlite(monkeypatch, component):
             pytest.fail("O núcleo incompleto não pode ser entregue à interface")
 
     storage.return_value.close.assert_called_once_with()
+
+
+def test_api_e_handler_telegram_recebem_as_mesmas_instancias():
+    from elion.interfaces.api.app import create_app
+    from elion.interfaces.telegram import create_telegram_application
+
+    with runtime.shared_runtime("mock") as assistant:
+        api = create_app(assistant)
+        with patch("elion.interfaces.telegram.Application") as builder:
+            application = create_telegram_application(
+                assistant, "ficticio", frozenset({123}), identity_resolver=lambda _: None
+            )
+            assert application is builder.builder.return_value.token.return_value.build.return_value
+            handler = application.add_handler.call_args.args[0].callback.__self__
+        assert handler.assistant is api.state.assistant is assistant
+        assert handler.assistant.session_manager is api.state.assistant.session_manager
+        assert handler.assistant.session_manager.storage is assistant.session_manager.storage
+        assert handler.assistant.provider is api.state.assistant.provider
+
+
+def test_falha_secundaria_de_fechamento_preserva_erro_inicial(caplog):
+    original = RuntimeError("inicial")
+    with (
+        patch.object(runtime, "SQLiteConversationStorage") as storage,
+        pytest.raises(RuntimeError) as caught,
+    ):
+        close = storage.return_value.close
+        close.side_effect = OSError("detalhe-privado")
+        with runtime.shared_runtime("mock"):
+            raise original
+    close.assert_called_once_with()
+    assert caught.value is original
+    assert caught.value.__context__ is caught.value.__cause__ is None
+    assert "Falha secundária" in caplog.text
+    assert "OSError" in caplog.text
+    assert "detalhe-privado" not in caplog.text
