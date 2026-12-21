@@ -37,3 +37,11 @@ class Proof(StrictInput):
 
 class PairProof(Proof):
     public_key: str = Field(pattern=r"^04[0-9a-f]{128}$")
+
+
+class ChatRequest(StrictInput):
+    message: str
+
+
+class ChatResponse(StrictInput):
+    response: str

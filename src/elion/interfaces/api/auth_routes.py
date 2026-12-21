@@ -75,7 +75,7 @@ def track_work(endpoint):
 
 
 def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
-    limits = {"/auth/challenge": 60, "/auth/pair": 5, "/auth/check": 5}
+    limits = {"/auth/challenge": 60, "/auth/pair": 5, "/auth/check": 5, "/chat": 20}
     pending = dict.fromkeys(limits, 0)
     history = {path: deque() for path in limits}
 
@@ -90,7 +90,7 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
     @app.middleware("http")
     async def protect(request: Request, call_next):
         path = request.scope["path"]
-        if not path.startswith("/auth/"):
+        if not (path.startswith("/auth/") or path == "/chat"):
             return await call_next(request)
         if path not in limits:
             return error(404)
