@@ -1,9 +1,9 @@
 # Estado Atual do ELION
 
 **Versão:** 0.10
-**Atualização em 20/12/2026**
+**Atualização em 21/12/2026**
 
-**Status.** A ponte do app Android chegou à A.3.2 na `main` em `16ae86c`. A seção 2.8 registra o fechamento e a seção 8 apresenta a fila.
+**Status.** A ponte do app Android chegou à A.4.3 na `main` em `9e68156`. A seção 2.8 registra o fechamento e a seção 8 apresenta a fila.
 
 **Histórico de 19/12/2026**
 
@@ -176,6 +176,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
+- Suíte completa sem banco após a A.4.3, na `main` em `9e68156`, com 1.151 aprovados, 27 ignorados e 0 falhas em 21/12/2026.
 - Suíte completa sem banco após a A.3.2, com 1028 aprovados, 27 ignorados e 0 falhas em 20/12/2026.
 - Suíte completa sem variáveis de banco no fechamento da D2 em 19/12/2026, com a `main` em `7e54dae` após o PR #31. Resultado registrado de 984 aprovados, 27 ignorados e 0 falhas.
 - Os 27 testes ignorados são os 14 operacionais/de integração anteriores e os 13 novos da A2, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução). Eles incluem o teste de integração de `list_active_memories` da A1.1. A ausência de ambiente de laboratório não representa validação operacional bem-sucedida dessas áreas, a validação operacional de RLS da A1 continua pendente, e teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados separadamente contra o laboratório local.
@@ -242,6 +243,13 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - **Plan da A.3.** Lucas aprovou o plano de pareamento e autenticação por aparelho.
 - **A.3.1 (PR #36).** O cadastro local e a revogação individual foram integrados após a correção do vazamento do código de pareamento na cadeia de exceções do CLI (A31-01). Sol auditou novamente a correção.
 - **A.3.2 (PR #37, squash `16ae86c`).** A prova criptográfica de posse da chave do aparelho e a recuperação da identidade autenticada pelo servidor entraram na `main`. Os testes locais usaram um resolvedor simulado para comparar a identidade com a do Telegram.
+
+**Avanços integrados até 21/12/2026**
+
+- **A.3.3 (PR #39).** Rotas HTTP de autenticação do app Android integradas à `main`.
+- **A.4.1 (PR #40).** Montagem conjunta do Telegram e da API em um único processo.
+- **A.4.2 (PR #41).** Chat autenticado na API, com limite de 20 pedidos por minuto por proprietário.
+- **A.4.3 (PR #42, `9e68156`).** Proteção de erros na ponte: falha de provedor e ausência de modelo retornam `502` genérico, sem campo de estado.
 
 **Ressalva da auditoria da A.3.2 para as rotas HTTP.** Para verificar a assinatura, o servidor deve obter o método HTTP, o caminho e o corpo diretamente da requisição que efetivamente processa.
 
@@ -339,7 +347,9 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 
 ## 7. Qualidade e validação
 
-**Última execução completa.** A suíte sem banco registrou 1028 aprovados, 27 ignorados e 0 falhas em 20/12/2026. Teste ignorado nunca conta como aprovado.
+**Última execução completa.** A suíte sem banco registrou 1.151 aprovados, 27 ignorados e 0 falhas em 21/12/2026, na `main` em `9e68156`. Teste ignorado nunca conta como aprovado.
+
+**Execução anterior (20/12/2026).** A suíte sem banco registrou 1028 aprovados, 27 ignorados e 0 falhas em 20/12/2026. Teste ignorado nunca conta como aprovado.
 
 **Fechamento anterior.** Suíte sem variáveis de banco em 19/12/2026, no fechamento da D2 incorporada à `main` em `7e54dae` pelo PR #31. Foram 984 aprovados, 27 ignorados e 0 falhas. Os 27 ignorados incluem os 14 testes operacionais ou de integração anteriores e os 13 da A2, pulados pela ausência das URLs do laboratório. Entre eles está o teste de integração de `list_active_memories` da A1.1. Teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados em execuções separadas contra o laboratório local e o Supabase remoto.
 
@@ -425,9 +435,13 @@ Os testes automatizados não substituem validações de serviços externos, audi
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
 
-**Fila em 20/12/2026**
+**Fila em 21/12/2026**
 
-- A.3.3 é o próximo item aberto e implementará as rotas HTTP de autenticação do app Android.
+- A.4.4 é o próximo item aberto e fará a validação de concorrência entre interfaces.
+
+**Histórico da fila em 20/12/2026**
+
+- A.3.3 estava aberta para implementar as rotas HTTP de autenticação do app Android (concluída no PR #39).
 
 **Histórico da fila pós-D2 em 19/12/2026**
 - A7 concluída em 15/12/2026 pelo PR #6 (squash commit 077efe3).
