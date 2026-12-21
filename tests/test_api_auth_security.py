@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sqlite3
+from threading import Event, Lock
 from uuid import uuid4
 
 import pytest
@@ -11,7 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from elion.interfaces.api import auth_routes
 
 from test_api_auth import generate_key, public_bytes
-from test_api_auth_routes import anyio_backend, client, proof, registry
+from test_api_auth_routes import anyio_backend, client, enroll, proof, registry
 
 
 pytestmark = pytest.mark.anyio
@@ -154,7 +155,8 @@ async def test_pendentes_nao_expiram_e_falhas_contam_desde_o_fim(registry, monke
         assert (await http.post("/auth/check")).status_code == 500
 
 
-async def test_cancelamento_libera_reserva(client):
+@pytest.mark.parametrize("path", ["/auth/pair", "/auth/check"])
+async def test_cancelamento_na_leitura_libera_reserva(client, path):
     reading = asyncio.Event()
 
     async def stream():
@@ -162,10 +164,75 @@ async def test_cancelamento_libera_reserva(client):
         await asyncio.Event().wait()
         yield b""
 
-    task = asyncio.create_task(client.post("/auth/check", content=stream()))
+    task = asyncio.create_task(client.post(path, content=stream()))
     await asyncio.wait_for(reading.wait(), timeout=5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     for expected in [400] * 5 + [429]:
-        assert (await client.post("/auth/check")).status_code == expected
+        assert (await client.post(path)).status_code == expected
+
+
+@pytest.mark.parametrize("path", ["/auth/pair", "/auth/check"])
+async def test_cancelamento_durante_verificacao_mantem_reserva(
+    client, registry, monkeypatch, path
+):
+    key = generate_key()
+    if path == "/auth/pair":
+        device = None
+        body = registry.issue().encode()
+        target = "verify"
+    else:
+        device = await enroll(client, registry, key)
+        body = b""
+        target = "authenticate"
+
+    headers = [await proof(client, key, body, device) for _ in range(6)]
+    original = getattr(auth_routes, target)
+    loop = asyncio.get_running_loop()
+    full = asyncio.Event()
+    release = Event()
+    lock = Lock()
+    active = peak = 0
+
+    def hold(*args, **kwargs):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            position = active
+            if position == 5:
+                loop.call_soon_threadsafe(full.set)
+        try:
+            if position <= 5:
+                assert release.wait(timeout=10)
+            return original(*args, **kwargs)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(auth_routes, target, hold)
+
+    async def submit(index):
+        return await client.post(path, headers=headers[index], content=body)
+
+    tasks = [asyncio.create_task(submit(i)) for i in range(5)]
+    try:
+        await asyncio.wait_for(full.wait(), timeout=5)
+        assert (await submit(5)).status_code == 429
+        # Entregue o cancelamento ao middleware. O Starlette ainda pode
+        # aguardar a thread ao encerrar o grupo de tarefas ASGI.
+        cancelled = asyncio.Event()
+        assert tasks[0].cancel()
+        loop.call_soon(cancelled.set)
+        await cancelled.wait()
+        assert active == 5
+        assert (await submit(5)).status_code == 429
+        assert peak == 5
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert active == 0
+    assert all(result.status_code in (200, 201, 401) for result in results[1:])
+    assert (await submit(5)).status_code == (401 if device is None else 200)

@@ -1,7 +1,10 @@
 """Provas elion-v1 em cabeçalhos X-Elion-* com valores binários em hexadecimal."""
 
+import asyncio
 import sqlite3
 from collections import deque
+from concurrent.futures import Future
+from functools import wraps
 from typing import TypeVar
 from time import monotonic
 from uuid import UUID
@@ -53,6 +56,24 @@ def read_proof(request: Request, model: type[ProofType]) -> tuple[Challenge, byt
     return challenge, bytes.fromhex(proof.signature), proof
 
 
+def track_work(endpoint):
+    """A thread só inicia se a reserva ainda estiver válida."""
+    @wraps(endpoint)
+    def run(request: Request):
+        work = request.state.work
+        if not work.set_running_or_notify_cancel():
+            return error(503)
+        status = 500
+        try:
+            result = endpoint(request)
+            status = result.status_code if isinstance(result, JSONResponse) else 200
+            return result
+        finally:
+            work.set_result(status)
+
+    return run
+
+
 def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
     limits = {"/auth/challenge": 60, "/auth/pair": 5, "/auth/check": 5}
     pending = dict.fromkeys(limits, 0)
@@ -82,9 +103,26 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         if pending[path] + len(window) >= limits[path]:
             return error(429)
 
+        def release(status):
+            pending[path] -= 1
+            if path == "/auth/challenge" or status >= 400:
+                window.append(monotonic())
+
         pending[path] += 1
+        work = request.state.work = Future()
         try:
             response = await dispatch(request, call_next, path)
+        except asyncio.CancelledError:
+            # cancel() é atômico com o início da thread. Se ela já iniciou,
+            # devolva a vaga no loop somente quando o trabalho terminar.
+            if work.cancel():
+                pending[path] -= 1
+            else:
+                loop = asyncio.get_running_loop()
+                work.add_done_callback(
+                    lambda done: loop.call_soon_threadsafe(release, done.result())
+                )
+            raise
         except (OSError, sqlite3.Error):
             response = error(503)
         except ValueError:
@@ -92,12 +130,8 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         except Exception:
             # Não propagar ao servidor exceções que possam conter a entrada.
             response = error(500)
-        finally:
-            pending[path] -= 1
 
-        # A janela começa no fim da operação. Desafios contam também no sucesso.
-        if path == "/auth/challenge" or response.status_code >= 400:
-            window.append(monotonic())
+        release(response.status_code)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -118,6 +152,7 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         return await call_next(request)
 
     @app.post("/auth/challenge")
+    @track_work
     def challenge(request: Request):
         data = challenge_input.validate_json(request.state.body)
         if isinstance(data, PairChallenge):
@@ -138,6 +173,7 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         }
 
     @app.post("/auth/pair", status_code=201)
+    @track_work
     def pair(request: Request):
         body = request.state.body
         code = body.decode("utf-8")
@@ -155,6 +191,7 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         return {"paired": True, "device_id": str(device.device_id)}
 
     @app.post("/auth/check")
+    @track_work
     def check(request: Request):
         body = request.state.body
         if body:
