@@ -118,7 +118,10 @@ class ElionAssistant:
             )
 
         if self.provider is None and self.model_router is None:
-            return AssistantResult(f"Recebi sua mensagem: {message}")
+            return AssistantResult(
+                f"Recebi sua mensagem: {message}",
+                ExecutionMetadata(status="error"),
+            )
 
         started_at = perf_counter()
         execution_status = "error"

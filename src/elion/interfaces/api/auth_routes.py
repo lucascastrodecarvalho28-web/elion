@@ -31,6 +31,7 @@ ERRORS = {
     422: "Requisição inválida.",
     429: "Limite de tentativas atingido.",
     500: "Erro interno.",
+    502: "Não foi possível obter resposta do provedor de IA.",
     503: "Autenticação indisponível.",
 }
 
@@ -91,7 +92,11 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
     async def protect(request: Request, call_next):
         path = request.scope["path"]
         if not (path.startswith("/auth/") or path == "/chat"):
-            return await call_next(request)
+            try:
+                return await call_next(request)
+            except Exception:
+                # Rotas fora de /auth e /chat também não ecoam exceções internas.
+                return error(500)
 
         release = None
         if path.startswith("/auth/"):
@@ -129,8 +134,6 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
             raise
         except (OSError, sqlite3.Error):
             response = error(503)
-        except ValueError:
-            response = error(400)
         except Exception:
             # Não propagar ao servidor exceções que possam conter a entrada.
             response = error(500)
@@ -159,9 +162,13 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
     @app.post("/auth/challenge")
     @track_work
     def challenge(request: Request):
-        data = challenge_input.validate_json(request.state.body)
-        if isinstance(data, PairChallenge):
-            issued = registry.challenge(bytes.fromhex(data.public_key))
+        try:
+            data = challenge_input.validate_json(request.state.body)
+            public_key = bytes.fromhex(data.public_key) if isinstance(data, PairChallenge) else None
+        except ValueError:
+            return error(400)
+        if public_key is not None:
+            issued = registry.challenge(public_key)
         else:
             if not any(
                 device.device_id == data.device_id and device.revoked_at is None
@@ -181,11 +188,17 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
     @track_work
     def pair(request: Request):
         body = request.state.body
-        code = body.decode("utf-8")
+        try:
+            code = body.decode("utf-8")
+        except UnicodeDecodeError:
+            return error(400)
         if not code.isprintable() or len(code) > 19 or code.lstrip().startswith(("{", "[")):
             return error(400)
-        challenge, signature, proof = read_proof(request, PairProof)
-        key = bytes.fromhex(proof.public_key)
+        try:
+            challenge, signature, proof = read_proof(request, PairProof)
+            key = bytes.fromhex(proof.public_key)
+        except ValueError:
+            return error(400)
         # A.3.2 usa uma rota fixa. Confira também a requisição HTTP efetiva.
         message = signed_message(challenge, "pair", request.method, request.scope["path"], body)
         if not verify(key, message, signature):
@@ -199,9 +212,12 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
     @track_work
     def check(request: Request):
         body = request.state.body
-        if body:
-            CheckBody.model_validate_json(body)
-        challenge, signature, _ = read_proof(request, Proof)
+        try:
+            if body:
+                CheckBody.model_validate_json(body)
+            challenge, signature, _ = read_proof(request, Proof)
+        except ValueError:
+            return error(400)
         identity = authenticate(
             registry.storage, challenge, signature,
             method=request.method, path=request.scope["path"], body=body,

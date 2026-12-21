@@ -63,12 +63,18 @@ def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
             return error(400)
 
         # Uma única chamada por requisição, sem reenvio automático.
-        response = app.state.assistant.process_message(
+        result = app.state.assistant.process_message_result(
             message,
             user_id=identity.user_id,
             owner_id=identity.owner_id,
         )
-        if not isinstance(response, str):
+        metadata = getattr(result, "execution_metadata", None)
+        status = getattr(metadata, "status", None)
+        if status == "error":
+            # Falha do provedor ou ausência de modelo: detalhe interno não sai daqui.
+            return error(502)
+        response = getattr(result, "response", None)
+        if status != "success" or not isinstance(response, str) or not response.strip():
             return error(500)
         return JSONResponse(
             ChatResponse(response=response).model_dump(),

@@ -13,7 +13,15 @@ from elion.core.assistant import ElionAssistant
 from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.models import ConversationMessage
 from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
-from elion.core.errors import ProviderConnectionError
+from elion.core.errors import (
+    ProviderAuthenticationError,
+    ProviderConnectionError,
+    ProviderError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+    ProviderTimeoutError,
+)
+from elion.core.execution.metadata import AssistantResult, ExecutionMetadata
 from elion.core.providers.base import BaseAIProvider
 from elion.core.providers.mock import MockAIProvider
 from elion.interfaces.api import chat as chat_routes
@@ -59,8 +67,8 @@ def body(message):
 
 
 def spy_assistant(monkeypatch, assistant):
-    spy = Mock(wraps=assistant.process_message)
-    monkeypatch.setattr(assistant, "process_message", spy)
+    spy = Mock(wraps=assistant.process_message_result)
+    monkeypatch.setattr(assistant, "process_message_result", spy)
     return spy
 
 
@@ -405,6 +413,7 @@ async def test_aparelho_desconhecido_ou_revogado_recusado(
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure, status, detail", [
     (sqlite3.OperationalError, 503, "Autenticação indisponível."),
+    (ValueError, 500, "Erro interno."),
     (RuntimeError, 500, "Erro interno."),
 ])
 async def test_falha_interna_sanitizada_e_sem_reenvio(
@@ -423,7 +432,7 @@ async def test_falha_interna_sanitizada_e_sem_reenvio(
         calls += 1
         raise failure(marker)
 
-    monkeypatch.setattr(assistant, "process_message", fail)
+    monkeypatch.setattr(assistant, "process_message_result", fail)
     caplog.set_level(logging.DEBUG)
 
     result = await post_chat(client, headers, raw)
@@ -439,12 +448,12 @@ async def test_falha_interna_sanitizada_e_sem_reenvio(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fail, expected", [
-    (False, {"response": "Resposta única: Olá"}),
-    (True, {"response": "Não foi possível conectar ao provedor de IA."}),
+@pytest.mark.parametrize("fail, status, expected", [
+    (False, 200, {"response": "Resposta única: Olá"}),
+    (True, 502, {"detail": "Não foi possível obter resposta do provedor de IA."}),
 ])
 async def test_provedor_chamado_uma_vez_sem_reenvio(
-    client, registry, assistant, fail, expected
+    client, registry, assistant, fail, status, expected
 ):
     provider = CountingProvider(fail=fail)
     assistant.provider = provider
@@ -455,10 +464,172 @@ async def test_provedor_chamado_uma_vez_sem_reenvio(
 
     result = await post_chat(client, headers, raw)
 
-    assert result.status_code == 200
-    assert set(result.json()) == {"response"}
+    assert result.status_code == status
+    assert result.headers["cache-control"] == "no-store"
     assert result.json() == expected
+    assert "marcador-ficticio-A42" not in result.text
     assert provider.calls == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error_type", [
+    ProviderAuthenticationError,
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+    ProviderError,
+])
+async def test_falha_de_provedor_recebe_502_generico_sem_eco(
+    client, registry, assistant, monkeypatch, caplog, capsys, error_type
+):
+    marker = "marcador-ficticio-A43"
+    calls = 0
+
+    def fail(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise error_type(marker)
+
+    monkeypatch.setattr(assistant.provider, "generate_conversation_result", fail)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    raw = body("Olá")
+    headers = await proof(client, key, raw, device, path="/chat")
+    caplog.set_level(logging.DEBUG)
+
+    result = await post_chat(client, headers, raw)
+
+    assert result.status_code == 502
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {
+        "detail": "Não foi possível obter resposta do provedor de IA."
+    }
+    assert calls == 1
+    assert marker not in result.text + repr(result.headers) + caplog.text + str(capsys.readouterr())
+    user_id = str(registry.owner_id)
+    session = assistant.session_manager.get_or_create_main_session(user_id)
+    assert assistant.session_manager.get_history(user_id, session.session_id) == []
+
+    replay = await post_chat(client, headers, raw)
+    assert replay.status_code == 401
+    assert calls == 1
+
+
+@pytest.mark.anyio
+async def test_ausencia_de_modelo_recebe_502_generico(
+    client, registry, assistant, monkeypatch
+):
+    marker = "marcador-ficticio-A43"
+
+    class EmptyRouter:
+        def select_candidates_for_task_adaptive(self, profile):
+            raise LookupError(marker)
+
+    assistant.provider = None
+    assistant.model_router = EmptyRouter()
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    raw = body("Olá")
+    headers = await proof(client, key, raw, device, path="/chat")
+
+    result = await post_chat(client, headers, raw)
+
+    assert result.status_code == 502
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {
+        "detail": "Não foi possível obter resposta do provedor de IA."
+    }
+    assert marker not in result.text
+    assert "modelo" not in result.text
+
+
+@pytest.mark.anyio
+async def test_sem_provider_nem_roteador_recebe_502_generico_sem_eco(
+    client, registry, assistant, monkeypatch, caplog, capsys
+):
+    marker = "marcador-ficticio-A43"
+    assistant.provider = None
+    assistant.model_router = None
+    spy = spy_assistant(monkeypatch, assistant)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    raw = body(marker)
+    headers = await proof(client, key, raw, device, path="/chat")
+    caplog.set_level(logging.DEBUG)
+
+    result = await post_chat(client, headers, raw)
+
+    assert result.status_code == 502
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {
+        "detail": "Não foi possível obter resposta do provedor de IA."
+    }
+    assert marker not in result.text + repr(result.headers) + caplog.text + str(capsys.readouterr())
+    spy.assert_called_once_with(
+        marker, user_id=str(registry.owner_id), owner_id=registry.owner_id
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("invalid", [
+    AssistantResult("texto", None),
+    AssistantResult("texto", ExecutionMetadata(status="unknown")),
+    AssistantResult("", ExecutionMetadata(status="success")),
+    AssistantResult("   ", ExecutionMetadata(status="success")),
+    AssistantResult(None, ExecutionMetadata(status="success")),
+    AssistantResult("marcador-ficticio-A43", ExecutionMetadata(status="unknown")),
+])
+async def test_resultado_invalido_recebe_500_generico(
+    client, registry, assistant, monkeypatch, invalid
+):
+    marker = "marcador-ficticio-A43"
+    calls = 0
+
+    def fake(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return invalid
+
+    monkeypatch.setattr(assistant, "process_message_result", fake)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    raw = body("Olá")
+    headers = await proof(client, key, raw, device, path="/chat")
+
+    result = await post_chat(client, headers, raw)
+
+    assert result.status_code == 500
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {"detail": "Erro interno."}
+    assert marker not in result.text
+    assert calls == 1
+
+
+@pytest.mark.anyio
+async def test_falha_502_consome_cota(client, registry, assistant, monkeypatch):
+    now = 100
+    monkeypatch.setattr(chat_routes, "monotonic", lambda: now)
+    calls = 0
+
+    def fail(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise ProviderConnectionError("marcador-ficticio-A43")
+
+    monkeypatch.setattr(assistant.provider, "generate_conversation_result", fail)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    raw = body("Oi")
+    for _ in range(20):
+        headers = await proof(client, key, raw, device, path="/chat")
+        result = await post_chat(client, headers, raw)
+        assert result.status_code == 502
+
+    headers = await proof(client, key, raw, device, path="/chat")
+    blocked = await post_chat(client, headers, raw)
+    assert blocked.status_code == 429
+    assert calls == 20
 
 
 @pytest.mark.anyio
@@ -608,9 +779,9 @@ async def test_concorrencia_de_21_pedidos_autenticados_admite_20_e_recusa_1(
         nonlocal calls
         with calls_lock:
             calls += 1
-        return "ok"
+        return AssistantResult("ok", ExecutionMetadata(status="success"))
 
-    monkeypatch.setattr(assistant, "process_message", fake_process)
+    monkeypatch.setattr(assistant, "process_message_result", fake_process)
     responses = await asyncio.gather(
         *(post_chat(client, headers, raw) for headers in headers_list)
     )
@@ -698,14 +869,14 @@ async def test_admissao_rastreia_chat_em_andamento(registry, assistant, monkeypa
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = Event()
-    original = assistant.process_message
+    original = assistant.process_message_result
 
     def blocked(*args, **kwargs):
         loop.call_soon_threadsafe(started.set)
         assert release.wait(10)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(assistant, "process_message", blocked)
+    monkeypatch.setattr(assistant, "process_message_result", blocked)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
         key = generate_key()
         device = await enroll(http, registry, key)

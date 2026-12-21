@@ -218,13 +218,15 @@ def test_assistant_registra_provider_id():
     assert result.execution_metadata.provider_id == "teste:modelo-teste"
 
 
-def test_assistant_sem_provider_retorna_texto_sem_metadados():
+def test_assistant_sem_provider_registra_falha_de_execucao():
     assistant = ElionAssistant()
 
     result = assistant.process_message_result("Olá, ELION!")
 
     assert result.response == "Recebi sua mensagem: Olá, ELION!"
-    assert result.execution_metadata is None
+    assert result.execution_metadata is not None
+    assert result.execution_metadata.provider_id is None
+    assert result.execution_metadata.status == "error"
     assert result.task_interpretation is None
 
 
