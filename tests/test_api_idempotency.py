@@ -60,11 +60,15 @@ class CountingProvider(BaseAIProvider):
         return f"Resposta: {message}"
 
 
-def make_env(tmp_path, provider=None, clock=None):
+def make_env(tmp_path, provider=None, clock=None, provider_timeout_seconds=None):
     storage = AuthStorage(tmp_path / "auth.db", clock=clock or FakeClock())
     registry = PairingRegistry(storage, uuid4())
     manager = SessionManager(storage=SQLiteConversationStorage(tmp_path / "conversations.db"))
-    assistant = ElionAssistant(provider=provider or MockAIProvider(), session_manager=manager)
+    assistant = ElionAssistant(
+        provider=provider or MockAIProvider(),
+        session_manager=manager,
+        provider_timeout_seconds=provider_timeout_seconds,
+    )
     app = create_app(assistant, registry)
     return app, registry, assistant
 
@@ -654,4 +658,59 @@ async def test_excecao_sem_persistir_libera_reserva(tmp_path, monkeypatch):
                 ("assistant", "Resposta: Olá"),
             ]
     finally:
+        assistant.session_manager.close()
+
+
+@pytest.mark.anyio
+async def test_timeout_recebe_502_em_cache_sem_historico_e_sem_unknown(tmp_path):
+    entered = Event()
+    release = Event()
+    finished = Event()
+
+    def handle(_message):
+        entered.set()
+        assert release.wait(TIMEOUT)
+        finished.set()
+        return "Resposta atrasada"
+
+    provider = CountingProvider(handler=handle)
+    app, registry, assistant = make_env(
+        tmp_path,
+        provider=provider,
+        provider_timeout_seconds=0.05,
+    )
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            key = generate_key()
+            device = await enroll(client, registry, key)
+            request_id = uuid4()
+            raw = body("Olá", request_id=request_id)
+
+            headers1 = await proof(client, key, raw, device, path="/chat")
+            first = await post_chat(client, headers1, raw)
+            assert first.status_code == 502
+            assert first.headers["cache-control"] == "no-store"
+            assert first.json() == {
+                "detail": "Não foi possível obter resposta do provedor de IA."
+            }
+            assert entered.is_set()
+            assert provider.calls == 1
+
+            headers2 = await proof(client, key, raw, device, path="/chat")
+            second = await post_chat(client, headers2, raw)
+            assert second.status_code == 502
+            assert second.json() == first.json()
+            assert provider.calls == 1
+
+            user_id = str(registry.owner_id)
+            session = assistant.session_manager.get_or_create_main_session(user_id)
+            history = assistant.session_manager.get_history(user_id, session.session_id)
+            assert history == []
+
+            release.set()
+            assert await asyncio.to_thread(finished.wait, TIMEOUT)
+            history = assistant.session_manager.get_history(user_id, session.session_id)
+            assert history == []
+    finally:
+        release.set()
         assistant.session_manager.close()

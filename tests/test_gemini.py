@@ -93,20 +93,7 @@ def test_gemini_configura_timeout_padrao(
     fake_gemini_client,
 ):
     monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
-    monkeypatch.delenv("GEMINI_TIMEOUT_MS", raising=False)
-
-    provider = gemini_module.GeminiAIProvider()
-
-    assert provider.timeout_ms == 60000
-    assert fake_gemini_client.http_options.timeout == 60000
-
-
-def test_gemini_permite_configurar_timeout(
-    monkeypatch,
-    fake_gemini_client,
-):
-    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
-    monkeypatch.setenv("GEMINI_TIMEOUT_MS", "30000")
+    monkeypatch.delenv("ELION_PROVIDER_TIMEOUT_SECONDS", raising=False)
 
     provider = gemini_module.GeminiAIProvider()
 
@@ -114,16 +101,43 @@ def test_gemini_permite_configurar_timeout(
     assert fake_gemini_client.http_options.timeout == 30000
 
 
-@pytest.mark.parametrize("value", ["0", "-100", "invalido"])
+def test_gemini_permite_configurar_timeout(
+    monkeypatch,
+    fake_gemini_client,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("ELION_PROVIDER_TIMEOUT_SECONDS", "12.5")
+
+    provider = gemini_module.GeminiAIProvider()
+
+    assert provider.timeout_ms == 12500
+    assert fake_gemini_client.http_options.timeout == 12500
+
+
+def test_gemini_ignora_legado_timeout_ms(
+    monkeypatch,
+    fake_gemini_client,
+):
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("GEMINI_TIMEOUT_MS", "90000")
+    monkeypatch.delenv("ELION_PROVIDER_TIMEOUT_SECONDS", raising=False)
+
+    provider = gemini_module.GeminiAIProvider()
+
+    assert provider.timeout_ms == 30000
+    assert fake_gemini_client.http_options.timeout == 30000
+
+
+@pytest.mark.parametrize("value", ["0", "-100", "nan", "inf", "invalido"])
 def test_gemini_rejeita_timeout_invalido(
     monkeypatch,
     fake_gemini_client,
     value,
 ):
     monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
-    monkeypatch.setenv("GEMINI_TIMEOUT_MS", value)
+    monkeypatch.setenv("ELION_PROVIDER_TIMEOUT_SECONDS", value)
 
-    with pytest.raises(ValueError, match="GEMINI_TIMEOUT_MS"):
+    with pytest.raises(ValueError, match="ELION_PROVIDER_TIMEOUT_SECONDS"):
         gemini_module.GeminiAIProvider()
 
 

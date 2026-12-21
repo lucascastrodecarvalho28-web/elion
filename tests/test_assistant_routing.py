@@ -4,7 +4,7 @@ from threading import Event
 import pytest
 from elion.core.assistant import ElionAssistant
 from elion.core.errors import ProviderAuthenticationError
-from elion.core.providers.base import ProviderResult
+from elion.core.providers.base import BaseAIProvider, ProviderResult
 from elion.core.providers.mock import MockAIProvider
 from elion.core.routing.task_profile import TaskProfile
 from elion.core.usage.models import ProviderPricing, TokenUsage
@@ -557,3 +557,52 @@ def test_chamadas_sobrepostas_mantem_metadados_proprios(other_message):
         assert other.execution_metadata.output_tokens is None
         assert other.execution_metadata.estimated_cost is None
         assert other.task_interpretation.profile.complexity == "moderate"
+
+
+def test_assistant_prazo_total_cobre_retry_e_fallback():
+    from time import monotonic
+
+    entered = Event()
+    release = Event()
+
+    class BlockingProvider(BaseAIProvider):
+        provider_name = "blocking"
+        model_name = "modelo"
+
+        def __init__(self, label):
+            self.label = label
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            entered.set()
+            assert release.wait(timeout=5)
+            return ProviderResult("Resposta atrasada")
+
+    primary = BlockingProvider("primary")
+    fallback = BlockingProvider("fallback")
+
+    class MultiProviderRouter:
+        def select_candidates_for_task_adaptive(self, profile):
+            return (primary, fallback)
+
+    assistant = ElionAssistant(
+        model_router=MultiProviderRouter(),
+        provider_timeout_seconds=0.01,
+    )
+    try:
+        started = monotonic()
+        result = assistant.process_message_result("Teste de prazo total")
+        elapsed = monotonic() - started
+
+        assert entered.is_set()
+        assert result.response == "O provedor de IA demorou demais para responder."
+        assert result.execution_metadata.status == "error"
+        assert primary.calls == 1
+        assert fallback.calls == 0
+        assert elapsed < 1
+    finally:
+        release.set()

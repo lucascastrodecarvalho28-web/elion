@@ -440,3 +440,80 @@ def test_assistant_envia_contexto_montado_ao_provider():
         {"role": "assistant", "content": "Resposta de teste"},
         {"role": "user", "content": "Pergunta atual"},
     ]
+
+
+def test_assistant_timeout_descarta_resultado_atrasado_e_libera_sessao():
+    from threading import Event
+    from elion.core.conversation.manager import SessionManager
+    from elion.core.conversation.storage import InMemoryConversationStorage
+
+    entered = Event()
+    release = Event()
+    finished = Event()
+
+    class SlowProvider(BaseAIProvider):
+        provider_name = "slow"
+        model_name = "modelo"
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            if self.calls == 1:
+                entered.set()
+                assert release.wait(timeout=5)
+                finished.set()
+                return ProviderResult("Resposta atrasada")
+            return ProviderResult(f"Resposta: {messages[-1]['content']}")
+
+    provider = SlowProvider()
+    manager = SessionManager(storage=InMemoryConversationStorage())
+    assistant = ElionAssistant(
+        provider=provider,
+        session_manager=manager,
+        provider_timeout_seconds=0.01,
+    )
+    try:
+        result = assistant.process_message_result("Primeira", user_id="u1")
+
+        assert entered.is_set()
+        assert result.response == "O provedor de IA demorou demais para responder."
+        assert result.execution_metadata.status == "error"
+        assert provider.calls == 1
+
+        session = manager.get_or_create_main_session("u1")
+        assert manager.get_history("u1", session.session_id) == []
+
+        second = assistant.process_message_result("Segunda", user_id="u1")
+        assert second.response == "Resposta: Segunda"
+        assert second.execution_metadata.status == "success"
+        assert provider.calls == 2
+
+        release.set()
+        assert finished.wait(timeout=5)
+        history = manager.get_history("u1", session.session_id)
+        assert [(message.role, message.content) for message in history] == [
+            ("user", "Segunda"),
+            ("assistant", "Resposta: Segunda"),
+        ]
+    finally:
+        release.set()
+        manager.close()
+
+
+@pytest.mark.parametrize("value", [0, -1, True, float("nan"), float("inf")])
+def test_assistant_rejeita_timeout_invalido(value):
+    with pytest.raises(ValueError, match="provider_timeout_seconds"):
+        ElionAssistant(provider=MockAIProvider(), provider_timeout_seconds=value)
+
+
+def test_assistant_usa_timeout_do_ambiente(monkeypatch):
+    monkeypatch.setenv("ELION_PROVIDER_TIMEOUT_SECONDS", "12.5")
+
+    assistant = ElionAssistant(provider=MockAIProvider())
+
+    assert assistant.provider_timeout_seconds == 12.5

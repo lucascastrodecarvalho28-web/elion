@@ -18,7 +18,11 @@ from elion.core.errors import (
     ProviderResponseError,
 )
 
-from elion.core.providers.base import BaseAIProvider, ProviderResult
+from elion.core.providers.base import (
+    BaseAIProvider,
+    ProviderResult,
+    resolve_provider_timeout,
+)
 from elion.core.usage.models import TokenUsage
 
 
@@ -29,7 +33,7 @@ class DeepSeekAIProvider(BaseAIProvider):
     """Provider de inteligência artificial usando a API DeepSeek."""
 
 
-    def __init__(self):
+    def __init__(self, timeout_seconds: float | None = None):
         api_key = os.getenv("DEEPSEEK_API_KEY")
 
         if not api_key:
@@ -37,10 +41,12 @@ class DeepSeekAIProvider(BaseAIProvider):
                 "A variável de ambiente DEEPSEEK_API_KEY não foi configurada."
             )
 
+        self.timeout_seconds = resolve_provider_timeout(timeout_seconds)
+
         self.client = OpenAI(
             api_key=api_key,
             base_url="https://api.deepseek.com",
-            timeout=30.0,
+            timeout=self.timeout_seconds,
             max_retries=0,
         )
 

@@ -287,3 +287,85 @@ def test_factory_cria_aplicacao():
     assert len(application.handlers[0]) == 1
     assert application.update_processor.max_concurrent_updates == 1
     assert bool(application.handlers[0][0].block)
+
+
+def test_timeout_no_telegram_responde_texto_amigavel_e_libera_sessao():
+    from threading import Event
+    from elion.core.conversation.manager import SessionManager
+    from elion.core.conversation.storage import InMemoryConversationStorage
+    from elion.core.providers.base import BaseAIProvider, ProviderResult
+
+    entered = Event()
+    release = Event()
+    finished = Event()
+
+    class SlowProvider(BaseAIProvider):
+        provider_name = "slow-telegram"
+        model_name = "modelo"
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            message = messages[-1]["content"]
+            if message == "Olá, ELION!":
+                entered.set()
+                assert release.wait(timeout=5)
+                finished.set()
+                return ProviderResult("Resposta atrasada")
+            return ProviderResult(f"Resposta: {message}")
+
+    provider = SlowProvider()
+    manager = SessionManager(storage=InMemoryConversationStorage())
+    assistant = ElionAssistant(
+        provider=provider,
+        session_manager=manager,
+        provider_timeout_seconds=0.01,
+    )
+    owner = uuid4()
+    interface = TelegramInterface(
+        assistant=assistant,
+        allowed_user_ids=frozenset({123}),
+        identity_resolver=Mock(return_value=owner),
+    )
+
+    async def run():
+        update, reply = make_update(text="Olá, ELION!")
+        await asyncio.wait_for(interface.handle_message(update, None), timeout=5)
+        reply.assert_awaited_once_with(
+            "O provedor de IA demorou demais para responder."
+        )
+        assert entered.is_set()
+        assert provider.calls == 1
+
+        second_update, second_reply = make_update(text="Depois")
+        await asyncio.wait_for(
+            interface.handle_message(second_update, None), timeout=5
+        )
+        second_reply.assert_awaited_once_with("Resposta: Depois")
+        assert provider.calls == 2
+
+        session = manager.get_or_create_main_session(str(owner))
+        history = manager.get_history(str(owner), session.session_id)
+        assert [(item.role, item.content) for item in history] == [
+            ("user", "Depois"),
+            ("assistant", "Resposta: Depois"),
+        ]
+
+    try:
+        asyncio.run(run())
+        release.set()
+        assert finished.wait(timeout=5)
+        session = manager.get_or_create_main_session(str(owner))
+        history = manager.get_history(str(owner), session.session_id)
+        assert [(item.role, item.content) for item in history] == [
+            ("user", "Depois"),
+            ("assistant", "Resposta: Depois"),
+        ]
+    finally:
+        release.set()
+        manager.close()
