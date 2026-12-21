@@ -7,7 +7,9 @@ from time import monotonic
 from uuid import UUID
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 
 from elion.interfaces.api.auth import authenticate, signed_message, verify
 from elion.interfaces.api.auth_storage import Challenge
@@ -23,6 +25,7 @@ ERRORS = {
     404: "Rota inexistente.",
     405: "Método inválido.",
     413: "Corpo muito grande.",
+    422: "Requisição inválida.",
     429: "Limite de tentativas atingido.",
     500: "Erro interno.",
     503: "Autenticação indisponível.",
@@ -30,7 +33,11 @@ ERRORS = {
 
 
 def error(status: int) -> JSONResponse:
-    return JSONResponse({"detail": ERRORS[status]}, status_code=status)
+    return JSONResponse(
+        {"detail": ERRORS.get(status, "Requisição recusada.")},
+        status_code=status,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def read_proof(request: Request, model: type[ProofType]) -> tuple[Challenge, bytes, ProofType]:
@@ -47,14 +54,35 @@ def read_proof(request: Request, model: type[ProofType]) -> tuple[Challenge, byt
 
 
 def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
-    # Um processo local, um operador. As reservas incluem requisições em curso.
-    windows = {"/auth/challenge": deque(), "/auth/pair": deque(), "/auth/check": deque()}
+    limits = {"/auth/challenge": 60, "/auth/pair": 5, "/auth/check": 5}
+    pending = dict.fromkeys(limits, 0)
+    history = {path: deque() for path in limits}
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return error(422)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        return error(exc.status_code)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
         path = request.scope["path"]
         if not path.startswith("/auth/"):
             return await call_next(request)
+        if path not in limits:
+            return error(404)
+
+        # A reserva é feita no loop do servidor, antes do primeiro await.
+        window = history[path]
+        now = monotonic()
+        while window and window[0] <= now - 60:
+            window.popleft()
+        if pending[path] + len(window) >= limits[path]:
+            return error(429)
+
+        pending[path] += 1
         try:
             response = await dispatch(request, call_next, path)
         except (OSError, sqlite3.Error):
@@ -64,12 +92,16 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         except Exception:
             # Não propagar ao servidor exceções que possam conter a entrada.
             response = error(500)
+        finally:
+            pending[path] -= 1
+
+        # A janela começa no fim da operação. Desafios contam também no sucesso.
+        if path == "/auth/challenge" or response.status_code >= 400:
+            window.append(monotonic())
         response.headers["Cache-Control"] = "no-store"
         return response
 
     async def dispatch(request, call_next, path):
-        if path not in windows:
-            return error(404)
         if request.method != "POST":
             return error(405)
         if request.scope.get("raw_path", path.encode()) != path.encode() or request.scope["query_string"]:
@@ -83,18 +115,7 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         if registry is None:
             return error(503)
 
-        window = windows[path]
-        now = monotonic()
-        while window and window[0] <= now - 60:
-            window.popleft()
-        limit = 60 if path == "/auth/challenge" else 5
-        if len(window) >= limit:
-            return error(429)
-        window.append(now)
-        response = await call_next(request)
-        if response.status_code < 400 and path != "/auth/challenge" and now in window:
-            window.remove(now)
-        return response
+        return await call_next(request)
 
     @app.post("/auth/challenge")
     def challenge(request: Request):
