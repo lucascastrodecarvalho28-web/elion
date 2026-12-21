@@ -1,0 +1,148 @@
+"""Provas elion-v1 em cabeçalhos X-Elion-* com valores binários em hexadecimal."""
+
+import sqlite3
+from collections import deque
+from typing import TypeVar
+from time import monotonic
+from uuid import UUID
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from elion.interfaces.api.auth import authenticate, signed_message, verify
+from elion.interfaces.api.auth_storage import Challenge
+from elion.interfaces.api.pairing import PairingRegistry
+from elion.interfaces.api.schemas import CheckBody, PairChallenge, PairProof, Proof, challenge_input
+
+
+MAX_BODY = 8192
+ProofType = TypeVar("ProofType", bound=Proof)
+ERRORS = {
+    400: "Requisição inválida.",
+    401: "Autenticação recusada.",
+    404: "Rota inexistente.",
+    405: "Método inválido.",
+    413: "Corpo muito grande.",
+    429: "Limite de tentativas atingido.",
+    500: "Erro interno.",
+    503: "Autenticação indisponível.",
+}
+
+
+def error(status: int) -> JSONResponse:
+    return JSONResponse({"detail": ERRORS[status]}, status_code=status)
+
+
+def read_proof(request: Request, model: type[ProofType]) -> tuple[Challenge, bytes, ProofType]:
+    fields = {}
+    for name in model.model_fields:
+        header = "x-elion-" + name.replace("_", "-")
+        values = request.headers.getlist(header)
+        if len(values) != 1:
+            raise ValueError
+        fields[name] = values[0]
+    proof = model.model_validate(fields)
+    challenge = Challenge(UUID(proof.device_id), bytes.fromhex(proof.challenge))
+    return challenge, bytes.fromhex(proof.signature), proof
+
+
+def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
+    # Um processo local, um operador. As reservas incluem requisições em curso.
+    windows = {"/auth/challenge": deque(), "/auth/pair": deque(), "/auth/check": deque()}
+
+    @app.middleware("http")
+    async def protect(request: Request, call_next):
+        path = request.scope["path"]
+        if not path.startswith("/auth/"):
+            return await call_next(request)
+        try:
+            response = await dispatch(request, call_next, path)
+        except (OSError, sqlite3.Error):
+            response = error(503)
+        except ValueError:
+            response = error(400)
+        except Exception:
+            # Não propagar ao servidor exceções que possam conter a entrada.
+            response = error(500)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    async def dispatch(request, call_next, path):
+        if path not in windows:
+            return error(404)
+        if request.method != "POST":
+            return error(405)
+        if request.scope.get("raw_path", path.encode()) != path.encode() or request.scope["query_string"]:
+            return error(400)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_BODY:
+                return error(413)
+            body.extend(chunk)
+        request.state.body = bytes(body)
+        if registry is None:
+            return error(503)
+
+        window = windows[path]
+        now = monotonic()
+        while window and window[0] <= now - 60:
+            window.popleft()
+        limit = 60 if path == "/auth/challenge" else 5
+        if len(window) >= limit:
+            return error(429)
+        window.append(now)
+        response = await call_next(request)
+        if response.status_code < 400 and path != "/auth/challenge" and now in window:
+            window.remove(now)
+        return response
+
+    @app.post("/auth/challenge")
+    def challenge(request: Request):
+        data = challenge_input.validate_json(request.state.body)
+        if isinstance(data, PairChallenge):
+            issued = registry.challenge(bytes.fromhex(data.public_key))
+        else:
+            if not any(
+                device.device_id == data.device_id and device.revoked_at is None
+                for device in registry.list_devices()
+            ):
+                return error(401)
+            issued = registry.storage.authentication_challenge(data.device_id)
+        if issued is None:
+            return error(401)
+        return {
+            "device_id": str(issued.device_id),
+            "challenge": issued.nonce.hex(),
+            "expires_in": 60,
+        }
+
+    @app.post("/auth/pair", status_code=201)
+    def pair(request: Request):
+        body = request.state.body
+        code = body.decode("utf-8")
+        if not code.isprintable() or len(code) > 19 or code.lstrip().startswith(("{", "[")):
+            return error(400)
+        challenge, signature, proof = read_proof(request, PairProof)
+        key = bytes.fromhex(proof.public_key)
+        # A.3.2 usa uma rota fixa. Confira também a requisição HTTP efetiva.
+        message = signed_message(challenge, "pair", request.method, request.scope["path"], body)
+        if not verify(key, message, signature):
+            return error(401)
+        device = registry.pair(code, key, challenge, signature)
+        if device is None:
+            return error(401)
+        return {"paired": True, "device_id": str(device.device_id)}
+
+    @app.post("/auth/check")
+    def check(request: Request):
+        body = request.state.body
+        if body:
+            CheckBody.model_validate_json(body)
+        challenge, signature, _ = read_proof(request, Proof)
+        identity = authenticate(
+            registry.storage, challenge, signature,
+            method=request.method, path=request.scope["path"], body=body,
+        )
+        if identity is None or identity.owner_id != registry.owner_id:
+            return error(401)
+        return {"authenticated": True}
