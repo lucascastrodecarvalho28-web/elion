@@ -2,6 +2,7 @@ from fastapi import FastAPI
 
 from elion.core.assistant import ElionAssistant
 from elion.interfaces.api.auth_routes import install_auth_routes
+from elion.interfaces.api.chat import install_chat_route
 from elion.interfaces.api.pairing import PairingRegistry
 from elion.interfaces.api.schemas import HealthResponse
 
@@ -16,4 +17,5 @@ def create_app(assistant: ElionAssistant, registry: PairingRegistry | None = Non
         return HealthResponse()
 
     install_auth_routes(app, registry)
+    install_chat_route(app, registry)
     return app

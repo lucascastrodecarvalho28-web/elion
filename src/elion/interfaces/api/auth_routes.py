@@ -90,25 +90,28 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
     @app.middleware("http")
     async def protect(request: Request, call_next):
         path = request.scope["path"]
-        if not path.startswith("/auth/"):
+        if not (path.startswith("/auth/") or path == "/chat"):
             return await call_next(request)
-        if path not in limits:
-            return error(404)
 
-        # A reserva é feita no loop do servidor, antes do primeiro await.
-        window = history[path]
-        now = monotonic()
-        while window and window[0] <= now - 60:
-            window.popleft()
-        if pending[path] + len(window) >= limits[path]:
-            return error(429)
+        release = None
+        if path.startswith("/auth/"):
+            if path not in limits:
+                return error(404)
 
-        def release(status):
-            pending[path] -= 1
-            if path == "/auth/challenge" or status >= 400:
-                window.append(monotonic())
+            # A reserva é feita no loop do servidor, antes do primeiro await.
+            window = history[path]
+            now = monotonic()
+            while window and window[0] <= now - 60:
+                window.popleft()
+            if pending[path] + len(window) >= limits[path]:
+                return error(429)
 
-        pending[path] += 1
+            def release(status):
+                pending[path] -= 1
+                if path == "/auth/challenge" or status >= 400:
+                    window.append(monotonic())
+
+            pending[path] += 1
         work = request.state.work = Future()
         try:
             response = await dispatch(request, call_next, path)
@@ -116,8 +119,9 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
             # cancel() é atômico com o início da thread. Se ela já iniciou,
             # devolva a vaga no loop somente quando o trabalho terminar.
             if work.cancel():
-                pending[path] -= 1
-            else:
+                if release is not None:
+                    pending[path] -= 1
+            elif release is not None:
                 loop = asyncio.get_running_loop()
                 work.add_done_callback(
                     lambda done: loop.call_soon_threadsafe(release, done.result())
@@ -131,7 +135,8 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
             # Não propagar ao servidor exceções que possam conter a entrada.
             response = error(500)
 
-        release(response.status_code)
+        if release is not None:
+            release(response.status_code)
         response.headers["Cache-Control"] = "no-store"
         return response
 
