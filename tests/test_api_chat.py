@@ -16,7 +16,7 @@ from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
 from elion.core.errors import ProviderConnectionError
 from elion.core.providers.base import BaseAIProvider
 from elion.core.providers.mock import MockAIProvider
-from elion.interfaces.api import auth_routes
+from elion.interfaces.api import chat as chat_routes
 from elion.interfaces.api.app import create_app
 from elion.interfaces.api.auth_storage import AuthStorage, Challenge
 from elion.interfaces.api.pairing import PairingRegistry
@@ -351,7 +351,7 @@ async def test_prova_ausente_duplicada_ou_malformada(
     spy = spy_assistant(monkeypatch, assistant)
 
     missing = await client.post("/chat", content=raw)
-    assert missing.status_code == 400
+    assert missing.status_code == 401
     duplicate = await client.post(
         "/chat",
         headers=[
@@ -362,14 +362,15 @@ async def test_prova_ausente_duplicada_ou_malformada(
         ],
         content=raw,
     )
-    assert duplicate.status_code == 400
+    assert duplicate.status_code == 401
     malformed = dict(headers)
     malformed["X-Elion-Challenge"] = "zz"
     bad = await client.post("/chat", headers=malformed, content=raw)
-    assert bad.status_code == 400
+    assert bad.status_code == 401
     for response in (missing, duplicate, bad):
+        assert response.status_code == 401
         assert response.headers["cache-control"] == "no-store"
-        assert response.json() == {"detail": "Requisição inválida."}
+        assert response.json() == {"detail": "Autenticação recusada."}
     spy.assert_not_called()
 
 
@@ -461,20 +462,130 @@ async def test_provedor_chamado_uma_vez_sem_reenvio(
 
 
 @pytest.mark.anyio
-async def test_limite_de_20_pedidos_por_minuto(client, monkeypatch):
+@pytest.mark.parametrize("raw", [
+    b'{"message":""}',
+    b'{"message":123}',
+    json.dumps({"message": "x" * 4001}, separators=(",", ":")).encode(),
+    b"nao-e-json",
+])
+async def test_nao_autenticado_com_mensagem_invalida_recebe_401(
+    client, assistant, monkeypatch, raw
+):
+    spy = spy_assistant(monkeypatch, assistant)
+
+    result = await client.post("/chat", content=raw)
+
+    assert result.status_code == 401
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {"detail": "Autenticação recusada."}
+    spy.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_enxurrada_anonima_nao_bloqueia_pedido_legitimo(
+    client, registry, assistant, monkeypatch
+):
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    spy = spy_assistant(monkeypatch, assistant)
+    for _ in range(25):
+        result = await client.post("/chat", content=b'{"message":""}')
+        assert result.status_code == 401
+
+    raw = body("Oi")
+    headers = await proof(client, key, raw, device, path="/chat")
+    result = await post_chat(client, headers, raw)
+
+    assert result.status_code == 200
+    assert result.json() == {"response": "Resposta simulada: Oi"}
+    spy.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_mensagem_invalida_autenticada_conta_na_cota(
+    client, registry, assistant, monkeypatch
+):
     now = 100
-    monkeypatch.setattr(auth_routes, "monotonic", lambda: now)
+    monkeypatch.setattr(chat_routes, "monotonic", lambda: now)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    spy = spy_assistant(monkeypatch, assistant)
+    invalid = b'{"message":""}'
     for _ in range(20):
-        result = await client.post("/chat", content=b"x")
+        headers = await proof(client, key, invalid, device, path="/chat")
+        result = await post_chat(client, headers, invalid)
         assert result.status_code == 400
 
-    blocked = await client.post("/chat", content=b"x")
+    raw = body("Oi")
+    headers = await proof(client, key, raw, device, path="/chat")
+    blocked = await post_chat(client, headers, raw)
     assert blocked.status_code == 429
     assert blocked.headers["cache-control"] == "no-store"
     assert blocked.json() == {"detail": "Limite de tentativas atingido."}
+    spy.assert_not_called()
 
     now += 60
-    assert (await client.post("/chat", content=b"x")).status_code == 400
+    headers = await proof(client, key, raw, device, path="/chat")
+    allowed = await post_chat(client, headers, raw)
+    assert allowed.status_code == 200
+    spy.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_20_pedidos_autenticados_com_sucesso_e_21_recebe_429(
+    client, registry, assistant, monkeypatch
+):
+    now = 100
+    monkeypatch.setattr(chat_routes, "monotonic", lambda: now)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    spy = spy_assistant(monkeypatch, assistant)
+    raw = body("Oi")
+    for _ in range(20):
+        headers = await proof(client, key, raw, device, path="/chat")
+        result = await post_chat(client, headers, raw)
+        assert result.status_code == 200
+
+    headers = await proof(client, key, raw, device, path="/chat")
+    blocked = await post_chat(client, headers, raw)
+
+    assert blocked.status_code == 429
+    assert blocked.headers["cache-control"] == "no-store"
+    assert blocked.json() == {"detail": "Limite de tentativas atingido."}
+    assert spy.call_count == 20
+
+
+@pytest.mark.anyio
+async def test_cota_por_proprietario_isolada_e_compartilhada_entre_aparelhos(
+    client, registry, assistant, monkeypatch
+):
+    now = 100
+    monkeypatch.setattr(chat_routes, "monotonic", lambda: now)
+    other_registry = PairingRegistry(registry.storage, uuid4())
+    app_b = create_app(assistant, other_registry)
+    key_a = generate_key()
+    device_a = await enroll(client, registry, key_a)
+    invalid = b'{"message":""}'
+    for _ in range(20):
+        headers = await proof(client, key_a, invalid, device_a, path="/chat")
+        assert (await post_chat(client, headers, invalid)).status_code == 400
+
+    async with AsyncClient(transport=ASGITransport(app=app_b), base_url="http://test") as client_b:
+        key_b = generate_key()
+        device_b = await enroll(client_b, other_registry, key_b)
+        raw_b = body("Oi")
+        headers_b = await proof(client_b, key_b, raw_b, device_b, path="/chat")
+        result_b = await post_chat(client_b, headers_b, raw_b)
+        assert result_b.status_code == 200
+        assert result_b.json() == {"response": "Resposta simulada: Oi"}
+
+    raw_a = body("Oi")
+    headers_a = await proof(client, key_a, raw_a, device_a, path="/chat")
+    assert (await post_chat(client, headers_a, raw_a)).status_code == 429
+    key_second = generate_key()
+    device_second = await enroll(client, registry, key_second)
+    headers_second = await proof(client, key_second, raw_a, device_second, path="/chat")
+    assert (await post_chat(client, headers_second, raw_a)).status_code == 429
 
 
 @pytest.mark.anyio

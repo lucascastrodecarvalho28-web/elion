@@ -1,5 +1,9 @@
 """Chat autenticado da ponte Android."""
 
+from collections import deque
+from threading import Lock
+from time import monotonic
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -10,25 +14,52 @@ from elion.interfaces.api.pairing import PairingRegistry
 from elion.interfaces.api.schemas import ChatRequest, ChatResponse, Proof
 
 
+CHAT_LIMIT = 20
+CHAT_WINDOW_SECONDS = 60
+
+
 def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
+    quota_lock = Lock()
+    quota = {}
+
+    def allowed(owner_id) -> bool:
+        now = monotonic()
+        with quota_lock:
+            window = quota.setdefault(owner_id, deque())
+            while window and window[0] <= now - CHAT_WINDOW_SECONDS:
+                window.popleft()
+            if len(window) >= CHAT_LIMIT:
+                return False
+            window.append(now)
+            return True
+
     @app.post("/chat")
     @track_work
     def chat(request: Request):
         body = request.state.body
-        data = ChatRequest.model_validate_json(body)
-        message = data.message
-        if not message.strip() or len(message) > ElionAssistant.MAX_MESSAGE_LENGTH:
-            return error(400)
         if registry is None:
             return error(503)
 
-        challenge, signature, _ = read_proof(request, Proof)
+        try:
+            challenge, signature, _ = read_proof(request, Proof)
+        except ValueError:
+            return error(401)
         identity = authenticate(
             registry.storage, challenge, signature,
             method=request.method, path=request.scope["path"], body=body,
         )
         if identity is None or identity.owner_id != registry.owner_id:
             return error(401)
+        if not allowed(identity.owner_id):
+            return error(429)
+
+        try:
+            data = ChatRequest.model_validate_json(body)
+        except ValueError:
+            return error(400)
+        message = data.message
+        if not message.strip() or len(message) > ElionAssistant.MAX_MESSAGE_LENGTH:
+            return error(400)
 
         # Uma única chamada por requisição, sem reenvio automático.
         response = app.state.assistant.process_message(
