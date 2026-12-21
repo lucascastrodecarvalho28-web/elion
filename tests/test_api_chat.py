@@ -818,7 +818,7 @@ async def test_replay_do_desafio_recusado_por_cota_recebe_401(
     assert rejected.status_code == 429
     assert spy.call_count == 20
 
-    replay = await post_chat(client, rejected_headers, raw)
+    replay = await post_chat(client, rejected_headers, rejected_raw)
     assert replay.status_code == 401
     assert replay.headers["cache-control"] == "no-store"
     assert replay.json() == {"detail": "Autenticação recusada."}

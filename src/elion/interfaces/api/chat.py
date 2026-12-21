@@ -4,6 +4,7 @@ from collections import deque
 import hashlib
 from threading import Lock
 from time import monotonic
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -64,8 +65,9 @@ def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
             return error(400)
 
         body_hash = hashlib.sha256(body).digest()
+        reservation = uuid4().hex
         state, cached_status, cached_response = registry.storage.reserve_chat(
-            identity.owner_id, data.request_id, body_hash
+            identity.owner_id, data.request_id, body_hash, reservation=reservation
         )
         if state == "conflict":
             return error(409)
@@ -87,19 +89,27 @@ def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
                 owner_id=identity.owner_id,
             )
         except Exception:
-            registry.storage.release_chat(identity.owner_id, data.request_id)
+            registry.storage.release_chat(
+                identity.owner_id, data.request_id, reservation=reservation
+            )
             raise
         metadata = getattr(result, "execution_metadata", None)
         status = getattr(metadata, "status", None)
         if status == "error":
             # Falha do provedor ou ausência de modelo: detalhe interno não sai daqui.
-            registry.storage.finish_chat(identity.owner_id, data.request_id, 502, None)
+            registry.storage.finish_chat(
+                identity.owner_id, data.request_id, 502, None, reservation=reservation
+            )
             return error(502)
         response = getattr(result, "response", None)
         if status != "success" or not isinstance(response, str) or not response.strip():
-            registry.storage.release_chat(identity.owner_id, data.request_id)
+            registry.storage.release_chat(
+                identity.owner_id, data.request_id, reservation=reservation
+            )
             return error(500)
-        registry.storage.finish_chat(identity.owner_id, data.request_id, 200, response)
+        registry.storage.finish_chat(
+            identity.owner_id, data.request_id, 200, response, reservation=reservation
+        )
         return JSONResponse(
             ChatResponse(response=response).model_dump(),
             headers={"Cache-Control": "no-store"},

@@ -2,6 +2,7 @@
 
 import asyncio
 from threading import Event
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -84,9 +85,13 @@ async def test_request_id_obrigatorio_ou_invalido_recusado(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_reenvio_com_mesma_chave_e_corpo_devolve_cache_sem_rechamar_provedor(tmp_path):
+async def test_reenvio_com_mesma_chave_e_corpo_devolve_cache_sem_rechamar_provedor(
+    tmp_path, monkeypatch
+):
     provider = CountingProvider()
     app, registry, assistant = make_env(tmp_path, provider=provider)
+    spy = Mock(wraps=assistant.process_message_result)
+    monkeypatch.setattr(assistant, "process_message_result", spy)
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             key = generate_key()
@@ -104,6 +109,14 @@ async def test_reenvio_com_mesma_chave_e_corpo_devolve_cache_sem_rechamar_proved
             assert first.json() == second.json() == {"response": "Resposta: Olá"}
             assert second.headers["cache-control"] == "no-store"
             assert provider.calls == 1
+            assert spy.call_count == 1
+            user_id = str(registry.owner_id)
+            session = assistant.session_manager.get_or_create_main_session(user_id)
+            history = assistant.session_manager.get_history(user_id, session.session_id)
+            assert [(message.role, message.content) for message in history] == [
+                ("user", "Olá"),
+                ("assistant", "Resposta: Olá"),
+            ]
     finally:
         assistant.session_manager.close()
 
@@ -234,7 +247,7 @@ async def test_erro_500_nao_fica_em_cache_e_libera_chave(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_chave_expirada_e_reserva_orfa_sao_limpas_pelo_clock(tmp_path):
+async def test_chave_concluida_expira_e_reserva_em_andamento_nao_expira(tmp_path):
     clock = FakeClock(1000.0)
     provider = CountingProvider()
     app, registry, assistant = make_env(tmp_path, provider=provider, clock=clock)
@@ -267,7 +280,13 @@ async def test_chave_expirada_e_reserva_orfa_sao_limpas_pelo_clock(tmp_path):
         )
         clock.now += IDEMPOTENCY_IN_PROGRESS_TTL + 1
         assert registry.storage.reserve_chat(registry.owner_id, orphan_id, b"\x00" * 32) == (
-            "reserved",
+            "conflict",
+            None,
+            None,
+        )
+        clock.now += IDEMPOTENCY_TTL + 1
+        assert registry.storage.reserve_chat(registry.owner_id, orphan_id, b"\x00" * 32) == (
+            "conflict",
             None,
             None,
         )
@@ -295,3 +314,241 @@ async def test_reenvio_idempotente_conta_na_cota(tmp_path, monkeypatch):
             assert provider.calls == 1
     finally:
         assistant.session_manager.close()
+
+
+@pytest.mark.anyio
+async def test_execucao_acima_de_120_segundos_mantem_reserva_e_nao_aceita_outro_corpo(
+    tmp_path,
+):
+    entered = Event()
+    release = Event()
+
+    def handle(message):
+        entered.set()
+        assert release.wait(TIMEOUT)
+        return f"Resposta: {message}"
+
+    clock = FakeClock(1000.0)
+    provider = CountingProvider(handler=handle)
+    app, registry, assistant = make_env(tmp_path, provider=provider, clock=clock)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            key = generate_key()
+            device = await enroll(client, registry, key)
+            request_id = uuid4()
+            raw = body("demorada", request_id=request_id)
+            headers1 = await proof(client, key, raw, device, path="/chat")
+
+            first_task = asyncio.create_task(post_chat(client, headers1, raw))
+            assert await asyncio.to_thread(entered.wait, TIMEOUT)
+
+            clock.now += IDEMPOTENCY_IN_PROGRESS_TTL + 1
+            headers_same = await proof(client, key, raw, device, path="/chat")
+            in_progress = await asyncio.wait_for(
+                post_chat(client, headers_same, raw), TIMEOUT
+            )
+            assert in_progress.status_code == 409
+            assert in_progress.headers["cache-control"] == "no-store"
+
+            other_raw = body("outro corpo", request_id=request_id)
+            headers_other = await proof(client, key, other_raw, device, path="/chat")
+            conflict = await asyncio.wait_for(
+                post_chat(client, headers_other, other_raw), TIMEOUT
+            )
+            assert conflict.status_code == 409
+            assert provider.calls == 1
+
+            release.set()
+            first = await asyncio.wait_for(first_task, TIMEOUT)
+            assert first.status_code == 200
+            assert first.json() == {"response": "Resposta: demorada"}
+
+            headers_replay = await proof(client, key, raw, device, path="/chat")
+            replay = await post_chat(client, headers_replay, raw)
+            assert replay.status_code == 200
+            assert replay.json() == first.json()
+            assert provider.calls == 1
+            user_id = str(registry.owner_id)
+            session = assistant.session_manager.get_or_create_main_session(user_id)
+            history = assistant.session_manager.get_history(user_id, session.session_id)
+            assert [(message.role, message.content) for message in history] == [
+                ("user", "demorada"),
+                ("assistant", "Resposta: demorada"),
+            ]
+
+            headers_other2 = await proof(client, key, other_raw, device, path="/chat")
+            assert (
+                await post_chat(client, headers_other2, other_raw)
+            ).status_code == 409
+    finally:
+        release.set()
+        assistant.session_manager.close()
+
+
+@pytest.mark.anyio
+async def test_mesma_chave_de_proprietarios_diferentes_e_isolada(tmp_path, monkeypatch):
+    storage = AuthStorage(tmp_path / "auth.db", clock=FakeClock())
+    registry_a = PairingRegistry(storage, uuid4())
+    registry_b = PairingRegistry(storage, uuid4())
+    manager = SessionManager(storage=SQLiteConversationStorage(tmp_path / "conversations.db"))
+    provider = CountingProvider()
+    assistant = ElionAssistant(provider=provider, session_manager=manager)
+    spy = Mock(wraps=assistant.process_message_result)
+    monkeypatch.setattr(assistant, "process_message_result", spy)
+    app_a = create_app(assistant, registry_a)
+    app_b = create_app(assistant, registry_b)
+    try:
+        async with (
+            AsyncClient(transport=ASGITransport(app=app_a), base_url="http://test") as client_a,
+            AsyncClient(transport=ASGITransport(app=app_b), base_url="http://test") as client_b,
+        ):
+            key_a = generate_key()
+            device_a = await enroll(client_a, registry_a, key_a)
+            key_b = generate_key()
+            device_b = await enroll(client_b, registry_b, key_b)
+            request_id = uuid4()
+            raw = body("Olá", request_id=request_id)
+
+            headers_a = await proof(client_a, key_a, raw, device_a, path="/chat")
+            first_a = await post_chat(client_a, headers_a, raw)
+            headers_b = await proof(client_b, key_b, raw, device_b, path="/chat")
+            first_b = await post_chat(client_b, headers_b, raw)
+
+            assert first_a.status_code == first_b.status_code == 200
+            assert provider.calls == 2
+            assert spy.call_count == 2
+
+            headers_a2 = await proof(client_a, key_a, raw, device_a, path="/chat")
+            headers_b2 = await proof(client_b, key_b, raw, device_b, path="/chat")
+            replay_a = await post_chat(client_a, headers_a2, raw)
+            replay_b = await post_chat(client_b, headers_b2, raw)
+            assert replay_a.status_code == replay_b.status_code == 200
+            assert replay_a.json() == replay_b.json() == {"response": "Resposta: Olá"}
+            assert provider.calls == 2
+            assert spy.call_count == 2
+
+            other_raw = body("outro", request_id=request_id)
+            headers_a3 = await proof(client_a, key_a, other_raw, device_a, path="/chat")
+            assert (await post_chat(client_a, headers_a3, other_raw)).status_code == 409
+            assert provider.calls == 2
+
+            for registry in (registry_a, registry_b):
+                user_id = str(registry.owner_id)
+                session = manager.get_or_create_main_session(user_id)
+                history = manager.get_history(user_id, session.session_id)
+                assert [(message.role, message.content) for message in history] == [
+                    ("user", "Olá"),
+                    ("assistant", "Resposta: Olá"),
+                ]
+    finally:
+        manager.close()
+
+
+def test_finalizacao_de_reserva_antiga_nao_sobrescreve_reserva_nova(tmp_path):
+    storage = AuthStorage(tmp_path / "auth.db", clock=FakeClock())
+    owner = uuid4()
+    request_id = uuid4()
+    body_hash = b"\x01" * 32
+    assert storage.reserve_chat(
+        owner, request_id, body_hash, reservation="antiga"
+    ) == ("reserved", None, None)
+    storage.release_chat(owner, request_id, reservation="antiga")
+    assert storage.reserve_chat(
+        owner, request_id, body_hash, reservation="nova"
+    ) == ("reserved", None, None)
+
+    storage.finish_chat(owner, request_id, 200, "resposta antiga", reservation="antiga")
+    storage.release_chat(owner, request_id, reservation="antiga")
+    assert storage.reserve_chat(owner, request_id, body_hash) == (
+        "conflict",
+        None,
+        None,
+    )
+
+    storage.finish_chat(owner, request_id, 200, "resposta nova", reservation="nova")
+    assert storage.reserve_chat(owner, request_id, body_hash) == (
+        "replay",
+        200,
+        "resposta nova",
+    )
+
+
+@pytest.mark.anyio
+async def test_reinicializacao_apos_historico_persistido_nao_reexecuta(tmp_path, monkeypatch):
+    auth_path = tmp_path / "auth.db"
+    conversations_path = tmp_path / "conversations.db"
+    clock = FakeClock(1000.0)
+    owner = uuid4()
+    provider = CountingProvider()
+
+    storage1 = AuthStorage(auth_path, clock=clock)
+    registry1 = PairingRegistry(storage1, owner)
+    manager1 = SessionManager(storage=SQLiteConversationStorage(conversations_path))
+    assistant1 = ElionAssistant(provider=provider, session_manager=manager1)
+    app1 = create_app(assistant1, registry1)
+    user_id = str(owner)
+    request_id = uuid4()
+    raw = body("Olá", request_id=request_id)
+
+    def crash_finish(*args, **kwargs):
+        raise RuntimeError("marcador-ficticio-A51-crash")
+
+    async with AsyncClient(transport=ASGITransport(app=app1), base_url="http://test") as client1:
+        key = generate_key()
+        device = await enroll(client1, registry1, key)
+        headers = await proof(client1, key, raw, device, path="/chat")
+        monkeypatch.setattr(storage1, "finish_chat", crash_finish)
+        crashed = await post_chat(client1, headers, raw)
+        assert crashed.status_code == 500
+        assert provider.calls == 1
+        session = manager1.get_or_create_main_session(user_id)
+        history = manager1.get_history(user_id, session.session_id)
+        assert [(message.role, message.content) for message in history] == [
+            ("user", "Olá"),
+            ("assistant", "Resposta: Olá"),
+        ]
+    manager1.close()
+
+    clock.now += IDEMPOTENCY_TTL + IDEMPOTENCY_IN_PROGRESS_TTL + 1
+    storage2 = AuthStorage(auth_path, clock=clock)
+    registry2 = PairingRegistry(storage2, owner)
+    manager2 = SessionManager(storage=SQLiteConversationStorage(conversations_path))
+    assistant2 = ElionAssistant(provider=provider, session_manager=manager2)
+    spy = Mock(wraps=assistant2.process_message_result)
+    monkeypatch.setattr(assistant2, "process_message_result", spy)
+    app2 = create_app(assistant2, registry2)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client2:
+            headers_same = await proof(client2, key, raw, device, path="/chat")
+            resend = await post_chat(client2, headers_same, raw)
+            assert resend.status_code == 409
+            assert resend.headers["cache-control"] == "no-store"
+            assert resend.json() == {"detail": "Requisição em conflito."}
+
+            other_raw = body("outra", request_id=request_id)
+            headers_other = await proof(client2, key, other_raw, device, path="/chat")
+            assert (await post_chat(client2, headers_other, other_raw)).status_code == 409
+            assert provider.calls == 1
+            assert spy.call_count == 0
+
+            session = manager2.get_or_create_main_session(user_id)
+            history = manager2.get_history(user_id, session.session_id)
+            assert [(message.role, message.content) for message in history] == [
+                ("user", "Olá"),
+                ("assistant", "Resposta: Olá"),
+            ]
+
+            clock.now += IDEMPOTENCY_TTL * 10
+            headers_later = await proof(client2, key, raw, device, path="/chat")
+            later = await post_chat(client2, headers_later, raw)
+            assert later.status_code == 409
+            assert provider.calls == 1
+            assert spy.call_count == 0
+
+            new_raw = body("nova", request_id=uuid4())
+            headers_new = await proof(client2, key, new_raw, device, path="/chat")
+            ok = await post_chat(client2, headers_new, new_raw)
+            assert ok.status_code == 200
+            assert provider.calls == 2
+    finally:
+        manager2.close()
