@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from elion.core.assistant import ElionAssistant
 from elion.core.conversation.manager import SessionManager
+from elion.core.conversation.models import ConversationMessage
 from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
 from elion.core.errors import ProviderConnectionError
 from elion.core.execution.metadata import AssistantResult, ExecutionMetadata
@@ -552,3 +553,105 @@ async def test_reinicializacao_apos_historico_persistido_nao_reexecuta(tmp_path,
             assert provider.calls == 2
     finally:
         manager2.close()
+
+
+@pytest.mark.anyio
+async def test_excecao_apos_persistir_historico_preserva_reserva(tmp_path, monkeypatch):
+    app, registry, assistant = make_env(tmp_path)
+    calls = 0
+    marker = "marcador-ficticio-A51-unknown"
+
+    def persist_then_fail(message, user_id=None, owner_id=None):
+        nonlocal calls
+        calls += 1
+        session = assistant.session_manager.get_or_create_main_session(user_id)
+        assistant.session_manager.add_messages(
+            user_id,
+            session.session_id,
+            [
+                ConversationMessage(role="user", content=message),
+                ConversationMessage(role="assistant", content=f"Resposta: {message}"),
+            ],
+        )
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(assistant, "process_message_result", persist_then_fail)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            key = generate_key()
+            device = await enroll(client, registry, key)
+            request_id = uuid4()
+            raw = body("Olá", request_id=request_id)
+
+            headers1 = await proof(client, key, raw, device, path="/chat")
+            first = await post_chat(client, headers1, raw)
+            assert first.status_code == 500
+            assert first.headers["cache-control"] == "no-store"
+            assert first.json() == {"detail": "Erro interno."}
+            assert marker not in first.text
+
+            headers2 = await proof(client, key, raw, device, path="/chat")
+            second = await post_chat(client, headers2, raw)
+            assert second.status_code == 409
+            assert second.headers["cache-control"] == "no-store"
+            assert second.json() == {"detail": "Requisição em conflito."}
+            assert calls == 1
+
+            other_raw = body("outro", request_id=request_id)
+            headers3 = await proof(client, key, other_raw, device, path="/chat")
+            assert (await post_chat(client, headers3, other_raw)).status_code == 409
+            assert calls == 1
+
+            user_id = str(registry.owner_id)
+            session = assistant.session_manager.get_or_create_main_session(user_id)
+            history = assistant.session_manager.get_history(user_id, session.session_id)
+            assert [(message.role, message.content) for message in history] == [
+                ("user", "Olá"),
+                ("assistant", "Resposta: Olá"),
+            ]
+    finally:
+        assistant.session_manager.close()
+
+
+@pytest.mark.anyio
+async def test_excecao_sem_persistir_libera_reserva(tmp_path, monkeypatch):
+    provider = CountingProvider()
+    app, registry, assistant = make_env(tmp_path, provider=provider)
+    calls = 0
+    original = assistant.process_message_result
+
+    def fail_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("marcador-ficticio-A51-sem-persistir")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(assistant, "process_message_result", fail_once)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            key = generate_key()
+            device = await enroll(client, registry, key)
+            request_id = uuid4()
+            raw = body("Olá", request_id=request_id)
+
+            headers1 = await proof(client, key, raw, device, path="/chat")
+            first = await post_chat(client, headers1, raw)
+            assert first.status_code == 500
+
+            headers2 = await proof(client, key, raw, device, path="/chat")
+            second = await post_chat(client, headers2, raw)
+            assert second.status_code == 200
+            assert second.json() == {"response": "Resposta: Olá"}
+            assert calls == 2
+            assert provider.calls == 1
+
+            user_id = str(registry.owner_id)
+            session = assistant.session_manager.get_or_create_main_session(user_id)
+            history = assistant.session_manager.get_history(user_id, session.session_id)
+            assert [(message.role, message.content) for message in history] == [
+                ("user", "Olá"),
+                ("assistant", "Resposta: Olá"),
+            ]
+    finally:
+        assistant.session_manager.close()
