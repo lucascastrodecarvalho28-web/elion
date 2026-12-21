@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from threading import Lock
+from time import monotonic
 from typing import Any, Sequence
 
 from elion.core.errors import (
@@ -38,10 +39,18 @@ class RecoveryExecutor:
                 self._circuit_breakers[provider_id] = breaker
             return breaker
 
+    @staticmethod
+    def _check_deadline(deadline: float | None) -> None:
+        if deadline is not None and monotonic() >= deadline:
+            raise ProviderTimeoutError(
+                "Tempo limite excedido ao consultar o provedor de IA."
+            )
+
     def execute(
         self,
         providers: Sequence[Any],
         conversation: list[dict[str, str]],
+        deadline: float | None = None,
     ) -> RecoveryResult:
         if not providers:
             raise LookupError("Nenhum provider disponível para execução.")
@@ -58,6 +67,7 @@ class RecoveryExecutor:
             if not isinstance(provider_id, str) or not provider_id.strip():
                 raise ValueError("Provider precisa possuir um provider_id válido.")
 
+            self._check_deadline(deadline)
             breaker = self._get_circuit_breaker(provider_id)
 
             generation = breaker.acquire_request()
@@ -67,6 +77,7 @@ class RecoveryExecutor:
             retries_done = 0
 
             while True:
+                self._check_deadline(deadline)
                 try:
                     last_attempted_provider_id = provider_id
                     attempt = provider.generate_conversation_result(conversation)
@@ -80,10 +91,12 @@ class RecoveryExecutor:
                         raise error
 
                 except (ProviderConnectionError, ProviderTimeoutError) as error:
+                    self._check_deadline(deadline)
                     last_error = error
                     breaker.record_failure(generation)
 
                     if self.policy.should_retry(error, retries_done):
+                        self._check_deadline(deadline)
                         retry_generation = breaker.acquire_request()
                         if retry_generation is not None:
                             generation = retry_generation
@@ -96,6 +109,7 @@ class RecoveryExecutor:
                     raise
 
                 except ProviderRateLimitError as error:
+                    self._check_deadline(deadline)
                     last_error = error
                     breaker.record_neutral_outcome(generation)
 
@@ -105,10 +119,12 @@ class RecoveryExecutor:
                     raise
 
                 except Exception as error:
+                    self._check_deadline(deadline)
                     breaker.record_neutral_outcome(generation)
                     error.elion_provider_id = provider_id
                     raise
 
+                self._check_deadline(deadline)
                 breaker.record_success(generation)
 
                 return RecoveryResult(

@@ -1,7 +1,7 @@
 import logging
 from concurrent.futures import Future
 from threading import Thread
-from time import perf_counter
+from time import monotonic, perf_counter
 from uuid import UUID
 from elion.core.routing.model_router import ModelRouter
 from elion.core.routing.task_profile import TaskProfile
@@ -203,9 +203,10 @@ class ElionAssistant:
 
                 if self.model_router is not None:
                     result = self._call_provider_with_timeout(
-                        lambda: self.recovery_executor.execute(
+                        lambda deadline: self.recovery_executor.execute(
                             candidates,
                             conversation,
+                            deadline=deadline,
                         )
                     )
 
@@ -222,7 +223,7 @@ class ElionAssistant:
                     usage = result.usage
                 else:
                     attempt = self._call_provider_with_timeout(
-                        lambda: selected_provider.generate_conversation_result(
+                        lambda _deadline: selected_provider.generate_conversation_result(
                             conversation
                         )
                     )
@@ -323,11 +324,12 @@ class ElionAssistant:
 
     def _call_provider_with_timeout(self, call):
         """Limita o turno ao prazo total; resultado atrasado é descartado."""
+        deadline = monotonic() + self.provider_timeout_seconds
         future = Future()
 
         def run():
             try:
-                future.set_result(call())
+                future.set_result(call(deadline))
             except BaseException as error:
                 future.set_exception(error)
 
@@ -339,7 +341,7 @@ class ElionAssistant:
         worker.start()
 
         try:
-            return future.result(timeout=self.provider_timeout_seconds)
+            return future.result(timeout=max(0.0, deadline - monotonic()))
         except TimeoutError:
             raise ProviderTimeoutError(
                 "Tempo limite excedido ao consultar o provedor de IA."

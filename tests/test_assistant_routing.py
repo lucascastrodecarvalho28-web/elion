@@ -606,3 +606,166 @@ def test_assistant_prazo_total_cobre_retry_e_fallback():
         assert elapsed < 1
     finally:
         release.set()
+
+
+def test_timeout_bloqueia_retry_e_fallback_e_ignora_falha_tardia_no_breaker():
+    import threading
+    from elion.core.errors import ProviderConnectionError
+    from elion.core.recovery.circuit_breaker import CircuitBreaker, CircuitState
+    from elion.core.recovery.executor import RecoveryExecutor
+    from elion.core.recovery.policy import RecoveryPolicy
+
+    entered = Event()
+    release = Event()
+    finished = Event()
+
+    class LateFailingProvider(BaseAIProvider):
+        provider_name = "primary-late-fail"
+        model_name = "modelo"
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            entered.set()
+            assert release.wait(timeout=5)
+            finished.set()
+            raise ProviderConnectionError("Falha atrasada")
+
+    class FallbackProvider(BaseAIProvider):
+        provider_name = "fallback-timeout"
+        model_name = "modelo"
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            return ProviderResult("Não deveria executar")
+
+    primary = LateFailingProvider()
+    fallback = FallbackProvider()
+    breaker = CircuitBreaker(failure_threshold=1)
+
+    class MultiProviderRouter:
+        def select_candidates_for_task_adaptive(self, profile):
+            return (primary, fallback)
+
+    executor = RecoveryExecutor(
+        policy=RecoveryPolicy(max_retries=1),
+        circuit_breakers={primary.provider_id: breaker},
+    )
+    assistant = ElionAssistant(
+        model_router=MultiProviderRouter(),
+        recovery_executor=executor,
+        provider_timeout_seconds=0.01,
+    )
+
+    def join_provider_workers():
+        for worker in list(threading.enumerate()):
+            if worker.name == "elion-provider-call":
+                worker.join(timeout=5)
+                assert not worker.is_alive()
+
+    try:
+        result = assistant.process_message_result("Teste de falha atrasada")
+
+        assert entered.is_set()
+        assert result.response == "O provedor de IA demorou demais para responder."
+        assert result.execution_metadata.status == "error"
+        assert primary.calls == 1
+        assert fallback.calls == 0
+        assert breaker.state is CircuitState.CLOSED
+        assert breaker.failure_count == 0
+
+        release.set()
+        assert finished.wait(timeout=5)
+        join_provider_workers()
+
+        assert primary.calls == 1
+        assert fallback.calls == 0
+        assert breaker.state is CircuitState.CLOSED
+        assert breaker.failure_count == 0
+    finally:
+        release.set()
+        join_provider_workers()
+
+
+def test_timeout_ignora_sucesso_tardio_no_circuit_breaker():
+    import threading
+    from elion.core.recovery.circuit_breaker import CircuitBreaker, CircuitState
+    from elion.core.recovery.executor import RecoveryExecutor
+    from elion.core.recovery.policy import RecoveryPolicy
+
+    entered = Event()
+    release = Event()
+    finished = Event()
+
+    class LateSuccessProvider(BaseAIProvider):
+        provider_name = "late-success"
+        model_name = "modelo"
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            entered.set()
+            assert release.wait(timeout=5)
+            finished.set()
+            return ProviderResult("Resposta atrasada")
+
+    provider = LateSuccessProvider()
+    breaker = CircuitBreaker(failure_threshold=3)
+    breaker.record_failure()
+    breaker.record_failure()
+
+    class SingleProviderRouter:
+        def select_candidates_for_task_adaptive(self, profile):
+            return (provider,)
+
+    executor = RecoveryExecutor(
+        policy=RecoveryPolicy(max_retries=1),
+        circuit_breakers={provider.provider_id: breaker},
+    )
+    assistant = ElionAssistant(
+        model_router=SingleProviderRouter(),
+        recovery_executor=executor,
+        provider_timeout_seconds=0.01,
+    )
+
+    def join_provider_workers():
+        for worker in list(threading.enumerate()):
+            if worker.name == "elion-provider-call":
+                worker.join(timeout=5)
+                assert not worker.is_alive()
+
+    try:
+        result = assistant.process_message_result("Teste de sucesso atrasado")
+
+        assert entered.is_set()
+        assert result.execution_metadata.status == "error"
+        assert provider.calls == 1
+        assert breaker.state is CircuitState.CLOSED
+        assert breaker.failure_count == 2
+
+        release.set()
+        assert finished.wait(timeout=5)
+        join_provider_workers()
+
+        assert provider.calls == 1
+        assert breaker.state is CircuitState.CLOSED
+        assert breaker.failure_count == 2
+    finally:
+        release.set()
+        join_provider_workers()
