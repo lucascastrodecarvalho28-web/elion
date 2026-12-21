@@ -62,8 +62,12 @@ async def client(registry, assistant):
         yield http
 
 
-def body(message):
-    return json.dumps({"message": message}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+def body(message, request_id=None):
+    return json.dumps(
+        {"request_id": str(request_id or uuid4()), "message": message},
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
 
 
 def spy_assistant(monkeypatch, assistant):
@@ -620,12 +624,13 @@ async def test_falha_502_consome_cota(client, registry, assistant, monkeypatch):
     monkeypatch.setattr(assistant.provider, "generate_conversation_result", fail)
     key = generate_key()
     device = await enroll(client, registry, key)
-    raw = body("Oi")
     for _ in range(20):
+        raw = body("Oi")
         headers = await proof(client, key, raw, device, path="/chat")
         result = await post_chat(client, headers, raw)
         assert result.status_code == 502
 
+    raw = body("Oi")
     headers = await proof(client, key, raw, device, path="/chat")
     blocked = await post_chat(client, headers, raw)
     assert blocked.status_code == 429
@@ -711,12 +716,13 @@ async def test_20_pedidos_autenticados_com_sucesso_e_21_recebe_429(
     key = generate_key()
     device = await enroll(client, registry, key)
     spy = spy_assistant(monkeypatch, assistant)
-    raw = body("Oi")
     for _ in range(20):
+        raw = body("Oi")
         headers = await proof(client, key, raw, device, path="/chat")
         result = await post_chat(client, headers, raw)
         assert result.status_code == 200
 
+    raw = body("Oi")
     headers = await proof(client, key, raw, device, path="/chat")
     blocked = await post_chat(client, headers, raw)
 
@@ -767,9 +773,9 @@ async def test_concorrencia_de_21_pedidos_autenticados_admite_20_e_recusa_1(
     monkeypatch.setattr(chat_routes, "monotonic", lambda: now)
     key = generate_key()
     device = await enroll(client, registry, key)
-    raw = body("Oi")
+    raws = [body("Oi") for _ in range(21)]
     headers_list = [
-        await proof(client, key, raw, device, path="/chat") for _ in range(21)
+        await proof(client, key, raw, device, path="/chat") for raw in raws
     ]
     assert len({headers["X-Elion-Challenge"] for headers in headers_list}) == 21
     calls = 0
@@ -783,7 +789,7 @@ async def test_concorrencia_de_21_pedidos_autenticados_admite_20_e_recusa_1(
 
     monkeypatch.setattr(assistant, "process_message_result", fake_process)
     responses = await asyncio.gather(
-        *(post_chat(client, headers, raw) for headers in headers_list)
+        *(post_chat(client, headers, raw) for headers, raw in zip(headers_list, raws))
     )
 
     statuses = [response.status_code for response in responses]
@@ -801,13 +807,14 @@ async def test_replay_do_desafio_recusado_por_cota_recebe_401(
     key = generate_key()
     device = await enroll(client, registry, key)
     spy = spy_assistant(monkeypatch, assistant)
-    raw = body("Oi")
     for _ in range(20):
+        raw = body("Oi")
         headers = await proof(client, key, raw, device, path="/chat")
         assert (await post_chat(client, headers, raw)).status_code == 200
 
-    rejected_headers = await proof(client, key, raw, device, path="/chat")
-    rejected = await post_chat(client, rejected_headers, raw)
+    rejected_raw = body("Oi")
+    rejected_headers = await proof(client, key, rejected_raw, device, path="/chat")
+    rejected = await post_chat(client, rejected_headers, rejected_raw)
     assert rejected.status_code == 429
     assert spy.call_count == 20
 

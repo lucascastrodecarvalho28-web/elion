@@ -11,6 +11,10 @@ from time import time
 from uuid import UUID, uuid4
 
 
+IDEMPOTENCY_TTL = 86400
+IDEMPOTENCY_IN_PROGRESS_TTL = 120
+
+
 @dataclass(frozen=True)
 class Device:
     device_id: UUID
@@ -70,6 +74,18 @@ class AuthStorage:
                     purpose TEXT NOT NULL,
                     public_key BLOB NOT NULL,
                     expires_at REAL NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS chat_idempotency (
+                    owner_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    body_hash BLOB NOT NULL,
+                    status TEXT NOT NULL,
+                    http_status INTEGER,
+                    response_text TEXT,
+                    expires_at REAL NOT NULL,
+                    PRIMARY KEY (owner_id, request_id)
                 )
             """)
 
@@ -199,3 +215,45 @@ class AuthStorage:
             if result.rowcount:
                 db.execute("DELETE FROM auth_challenges WHERE device_id = ?", (str(device_id),))
             return result.rowcount == 1
+
+    def reserve_chat(
+        self, owner: UUID, request_id: UUID, body_hash: bytes
+    ) -> tuple[str, int | None, str | None]:
+        with self._transaction() as db:
+            now = self.clock()
+            db.execute("DELETE FROM chat_idempotency WHERE expires_at <= ?", (now,))
+            row = db.execute(
+                """SELECT body_hash, status, http_status, response_text
+                   FROM chat_idempotency WHERE owner_id = ? AND request_id = ?""",
+                (str(owner), str(request_id)),
+            ).fetchone()
+            if row is None:
+                db.execute(
+                    """INSERT INTO chat_idempotency
+                       (owner_id, request_id, body_hash, status, expires_at)
+                       VALUES (?, ?, ?, 'in_progress', ?)""",
+                    (str(owner), str(request_id), body_hash, now + IDEMPOTENCY_IN_PROGRESS_TTL),
+                )
+                return ("reserved", None, None)
+            if row[0] != body_hash or row[1] == "in_progress":
+                return ("conflict", None, None)
+            return ("replay", row[2], row[3])
+
+    def finish_chat(
+        self, owner: UUID, request_id: UUID, http_status: int, response_text: str | None
+    ) -> None:
+        with self._transaction() as db:
+            db.execute(
+                """UPDATE chat_idempotency
+                   SET status = 'done', http_status = ?, response_text = ?, expires_at = ?
+                   WHERE owner_id = ? AND request_id = ? AND status = 'in_progress'""",
+                (http_status, response_text, self.clock() + IDEMPOTENCY_TTL, str(owner), str(request_id)),
+            )
+
+    def release_chat(self, owner: UUID, request_id: UUID) -> None:
+        with self._transaction() as db:
+            db.execute(
+                """DELETE FROM chat_idempotency
+                   WHERE owner_id = ? AND request_id = ? AND status = 'in_progress'""",
+                (str(owner), str(request_id)),
+            )

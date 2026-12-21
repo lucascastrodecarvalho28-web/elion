@@ -40,6 +40,7 @@ class PairProof(Proof):
 
 
 class ChatRequest(StrictInput):
+    request_id: UUID
     message: str
 
 

@@ -1,6 +1,7 @@
 """Chat autenticado da ponte Android."""
 
 from collections import deque
+import hashlib
 from threading import Lock
 from time import monotonic
 
@@ -62,20 +63,43 @@ def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
         if not message.strip() or len(message) > ElionAssistant.MAX_MESSAGE_LENGTH:
             return error(400)
 
-        # Uma única chamada por requisição, sem reenvio automático.
-        result = app.state.assistant.process_message_result(
-            message,
-            user_id=identity.user_id,
-            owner_id=identity.owner_id,
+        body_hash = hashlib.sha256(body).digest()
+        state, cached_status, cached_response = registry.storage.reserve_chat(
+            identity.owner_id, data.request_id, body_hash
         )
+        if state == "conflict":
+            return error(409)
+        if state == "replay":
+            if cached_status == 200 and isinstance(cached_response, str):
+                return JSONResponse(
+                    ChatResponse(response=cached_response).model_dump(),
+                    headers={"Cache-Control": "no-store"},
+                )
+            if cached_status == 502:
+                return error(502)
+            return error(500)
+
+        # Uma única chamada por requisição, sem reenvio automático.
+        try:
+            result = app.state.assistant.process_message_result(
+                message,
+                user_id=identity.user_id,
+                owner_id=identity.owner_id,
+            )
+        except Exception:
+            registry.storage.release_chat(identity.owner_id, data.request_id)
+            raise
         metadata = getattr(result, "execution_metadata", None)
         status = getattr(metadata, "status", None)
         if status == "error":
             # Falha do provedor ou ausência de modelo: detalhe interno não sai daqui.
+            registry.storage.finish_chat(identity.owner_id, data.request_id, 502, None)
             return error(502)
         response = getattr(result, "response", None)
         if status != "success" or not isinstance(response, str) or not response.strip():
+            registry.storage.release_chat(identity.owner_id, data.request_id)
             return error(500)
+        registry.storage.finish_chat(identity.owner_id, data.request_id, 200, response)
         return JSONResponse(
             ChatResponse(response=response).model_dump(),
             headers={"Cache-Control": "no-store"},

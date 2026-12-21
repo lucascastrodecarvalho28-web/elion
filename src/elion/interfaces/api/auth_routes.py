@@ -27,6 +27,7 @@ ERRORS = {
     401: "Autenticação recusada.",
     404: "Rota inexistente.",
     405: "Método inválido.",
+    409: "Requisição em conflito.",
     413: "Corpo muito grande.",
     422: "Requisição inválida.",
     429: "Limite de tentativas atingido.",
