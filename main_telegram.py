@@ -14,12 +14,9 @@ from elion.runtime import shared_runtime
 logger = logging.getLogger("elion.telegram")
 
 
-def iniciar_elion_telegram() -> None:
-    """Inicializa o ELION com Telegram e memória persistente."""
-
+def telegram_settings():
     token = os.getenv("ELION_TELEGRAM_BOT_TOKEN", "").strip()
     allowed_users = os.getenv("ELION_TELEGRAM_ALLOWED_USERS", "")
-    provider_name = os.getenv("ELION_PROVIDER", "").strip().lower()
 
     if not token:
         raise ValueError(
@@ -28,6 +25,14 @@ def iniciar_elion_telegram() -> None:
 
     user_ids = parse_allowed_user_ids(allowed_users)
 
+    return token, user_ids
+
+
+def iniciar_elion_telegram() -> None:
+    """Inicializa o ELION com Telegram e memória persistente."""
+
+    token, user_ids = telegram_settings()
+    provider_name = os.getenv("ELION_PROVIDER", "").strip().lower()
     if not provider_name:
         raise ValueError(
             "Configure ELION_PROVIDER: mock, deepseek ou gemini."
