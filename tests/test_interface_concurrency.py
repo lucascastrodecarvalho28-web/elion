@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from elion.core.assistant import ElionAssistant
 from elion.core.conversation.manager import SessionManager
+from elion.core.conversation.models import ConversationMessage
 from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
 from elion.core.errors import ProviderConnectionError
 from elion.core.providers.base import BaseAIProvider
@@ -82,6 +83,25 @@ class CoordinatedProvider(BaseAIProvider):
                 self.in_flight -= 1
 
 
+def track_second_hold_turn(monkeypatch, session_manager, second_waiting):
+    original_hold_turn = session_manager.hold_turn
+    hold_calls = 0
+    hold_lock = Lock()
+
+    @contextmanager
+    def tracked_hold_turn(user_id, session_id):
+        nonlocal hold_calls
+        with hold_lock:
+            hold_calls += 1
+            call_number = hold_calls
+        if call_number == 2:
+            second_waiting.set()
+        with original_hold_turn(user_id, session_id):
+            yield
+
+    monkeypatch.setattr(session_manager, "hold_turn", tracked_hold_turn)
+
+
 def build_joint_env(tmp_path, provider, owner_id, telegram_map):
     manager = SessionManager(
         storage=SQLiteConversationStorage(tmp_path / "conversations.db")
@@ -128,23 +148,7 @@ async def test_mesma_sessao_serializa_nas_duas_direcoes(
     assistant, registry, tracker, app, telegram = build_joint_env(
         tmp_path, provider, owner_id, {telegram_id: owner_id}
     )
-
-    original_hold_turn = assistant.session_manager.hold_turn
-    hold_calls = 0
-    hold_lock = Lock()
-
-    @contextmanager
-    def tracked_hold_turn(user_id, session_id):
-        nonlocal hold_calls
-        with hold_lock:
-            hold_calls += 1
-            call_number = hold_calls
-        if call_number == 2:
-            second_waiting.set()
-        with original_hold_turn(user_id, session_id):
-            yield
-
-    monkeypatch.setattr(assistant.session_manager, "hold_turn", tracked_hold_turn)
+    track_second_hold_turn(monkeypatch, assistant.session_manager, second_waiting)
 
     try:
         async with AsyncClient(
@@ -250,6 +254,27 @@ async def test_sessoes_de_donos_diferentes_executam_em_paralelo(tmp_path):
         tmp_path, provider, owner_api, {telegram_id: owner_tg}
     )
 
+    api_user = str(owner_api)
+    tg_user = str(owner_tg)
+    api_session = assistant.session_manager.get_or_create_main_session(api_user)
+    tg_session = assistant.session_manager.get_or_create_main_session(tg_user)
+    assistant.session_manager.add_messages(
+        api_user,
+        api_session.session_id,
+        [
+            ConversationMessage(role="user", content="hist-api"),
+            ConversationMessage(role="assistant", content="resp-hist-api"),
+        ],
+    )
+    assistant.session_manager.add_messages(
+        tg_user,
+        tg_session.session_id,
+        [
+            ConversationMessage(role="user", content="hist-tg"),
+            ConversationMessage(role="assistant", content="resp-hist-tg"),
+        ],
+    )
+
     try:
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -274,41 +299,57 @@ async def test_sessoes_de_donos_diferentes_executam_em_paralelo(tmp_path):
             update.effective_message.reply_text.assert_awaited_once_with("resp:msg-tg")
 
         assert provider.max_in_flight == 2
+        snapshots_by_msg = {snap[-1][1]: snap for snap in provider.snapshots}
+        assert snapshots_by_msg == {
+            "msg-api": [
+                ("user", "hist-api"),
+                ("assistant", "resp-hist-api"),
+                ("user", "msg-api"),
+            ],
+            "msg-tg": [
+                ("user", "hist-tg"),
+                ("assistant", "resp-hist-tg"),
+                ("user", "msg-tg"),
+            ],
+        }
 
-        api_user = str(owner_api)
-        tg_user = str(owner_tg)
-        api_session = assistant.session_manager.get_or_create_main_session(api_user)
-        tg_session = assistant.session_manager.get_or_create_main_session(tg_user)
         assert api_session.session_id != tg_session.session_id
         assert_complete_pairs(
             assistant.session_manager.get_history(api_user, api_session.session_id),
-            [("msg-api", "resp:msg-api")],
+            [("hist-api", "resp-hist-api"), ("msg-api", "resp:msg-api")],
         )
         assert_complete_pairs(
             assistant.session_manager.get_history(tg_user, tg_session.session_id),
-            [("msg-tg", "resp:msg-tg")],
+            [("hist-tg", "resp-hist-tg"), ("msg-tg", "resp:msg-tg")],
         )
     finally:
         assistant.session_manager.close()
 
 
 @pytest.mark.anyio
-async def test_cancelamento_no_meio_no_telegram_preserva_par_completo(tmp_path):
+async def test_cancelamento_no_meio_no_telegram_preserva_par_completo(
+    tmp_path, monkeypatch
+):
     owner_id = uuid4()
     telegram_id = 3003
     entered = Event()
+    second_waiting = Event()
+    second_entered = Event()
     release = Event()
 
     def handle(message, _snapshot):
         if message == "turno-tg":
             entered.set()
             assert release.wait(TIMEOUT), "Timeout liberando turno cancelado."
+        else:
+            second_entered.set()
         return f"resp:{message}"
 
     provider = CoordinatedProvider(handle)
     assistant, registry, tracker, app, telegram = build_joint_env(
         tmp_path, provider, owner_id, {telegram_id: owner_id}
     )
+    track_second_hold_turn(monkeypatch, assistant.session_manager, second_waiting)
 
     try:
         async with AsyncClient(
@@ -327,14 +368,27 @@ async def test_cancelamento_no_meio_no_telegram_preserva_par_completo(tmp_path):
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(tg_task, TIMEOUT)
 
-            release.set()
-            await asyncio.wait_for(tracker.drain(), TIMEOUT)
+            assert any(not work.done() for work in tracker.pending)
+            api_task = asyncio.create_task(post_chat(client, headers, raw))
+            assert await asyncio.to_thread(second_waiting.wait, TIMEOUT)
+            assert provider.max_in_flight == 1
+            assert not second_entered.is_set()
 
-            api_result = await asyncio.wait_for(post_chat(client, headers, raw), TIMEOUT)
+            release.set()
+            api_result = await asyncio.wait_for(api_task, TIMEOUT)
+            await asyncio.wait_for(tracker.drain(), TIMEOUT)
+            assert not tracker.pending
+
             assert api_result.status_code == 200
             assert api_result.json() == {"response": "resp:turno-api"}
 
+        assert provider.max_in_flight == 1
         assert provider.order == ["turno-tg", "turno-api"]
+        assert provider.snapshots[1] == [
+            ("user", "turno-tg"),
+            ("assistant", "resp:turno-tg"),
+            ("user", "turno-api"),
+        ]
         user_id = str(owner_id)
         session = assistant.session_manager.get_or_create_main_session(user_id)
         history = assistant.session_manager.get_history(user_id, session.session_id)
@@ -348,22 +402,29 @@ async def test_cancelamento_no_meio_no_telegram_preserva_par_completo(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_cancelamento_no_meio_na_api_preserva_par_completo(tmp_path):
+async def test_cancelamento_no_meio_na_api_preserva_par_completo(
+    tmp_path, monkeypatch
+):
     owner_id = uuid4()
     telegram_id = 4004
     entered = Event()
+    second_waiting = Event()
+    second_entered = Event()
     release = Event()
 
     def handle(message, _snapshot):
         if message == "turno-api":
             entered.set()
             assert release.wait(TIMEOUT), "Timeout liberando turno cancelado da API."
+        else:
+            second_entered.set()
         return f"resp:{message}"
 
     provider = CoordinatedProvider(handle)
     assistant, registry, tracker, app, telegram = build_joint_env(
         tmp_path, provider, owner_id, {telegram_id: owner_id}
     )
+    track_second_hold_turn(monkeypatch, assistant.session_manager, second_waiting)
 
     try:
         async with AsyncClient(
@@ -379,19 +440,31 @@ async def test_cancelamento_no_meio_na_api_preserva_par_completo(tmp_path):
 
             api_task.cancel()
             assert any(not work.done() for work in tracker.pending)
+
+            update = make_update(telegram_id, "turno-tg")
+            tg_task = asyncio.create_task(telegram.handle_message(update, None))
+            assert await asyncio.to_thread(second_waiting.wait, TIMEOUT)
+            assert provider.max_in_flight == 1
+            assert not second_entered.is_set()
+
             # BaseHTTPMiddleware aguarda a thread em execução antes de concluir o cancelamento.
             release.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(api_task, TIMEOUT)
+            await asyncio.wait_for(tg_task, TIMEOUT)
 
             await asyncio.wait_for(tracker.drain(), TIMEOUT)
             assert not tracker.pending
 
-            update = make_update(telegram_id, "turno-tg")
-            await asyncio.wait_for(telegram.handle_message(update, None), TIMEOUT)
             update.effective_message.reply_text.assert_awaited_once_with("resp:turno-tg")
 
+        assert provider.max_in_flight == 1
         assert provider.order == ["turno-api", "turno-tg"]
+        assert provider.snapshots[1] == [
+            ("user", "turno-api"),
+            ("assistant", "resp:turno-api"),
+            ("user", "turno-tg"),
+        ]
         user_id = str(owner_id)
         session = assistant.session_manager.get_or_create_main_session(user_id)
         history = assistant.session_manager.get_history(user_id, session.session_id)
@@ -407,13 +480,15 @@ async def test_cancelamento_no_meio_na_api_preserva_par_completo(tmp_path):
 @pytest.mark.anyio
 @pytest.mark.parametrize("failing_interface", ["api", "telegram"])
 async def test_falha_de_provedor_numa_interface_nao_afeta_a_outra(
-    tmp_path, failing_interface
+    tmp_path, monkeypatch, failing_interface
 ):
     owner_id = uuid4()
     telegram_id = 5005
     fail_msg = f"falha-{failing_interface}"
     ok_msg = "ok-telegram" if failing_interface == "api" else "ok-api"
     entered_failure = Event()
+    second_waiting = Event()
+    ok_entered = Event()
     release_failure = Event()
 
     def handle(message, _snapshot):
@@ -421,12 +496,14 @@ async def test_falha_de_provedor_numa_interface_nao_afeta_a_outra(
             entered_failure.set()
             assert release_failure.wait(TIMEOUT), "Timeout liberando falha simulada."
             raise ProviderConnectionError("marcador-ficticio-A44")
+        ok_entered.set()
         return f"resp:{message}"
 
     provider = CoordinatedProvider(handle)
     assistant, registry, tracker, app, telegram = build_joint_env(
         tmp_path, provider, owner_id, {telegram_id: owner_id}
     )
+    track_second_hold_turn(monkeypatch, assistant.session_manager, second_waiting)
 
     try:
         async with AsyncClient(
@@ -470,6 +547,10 @@ async def test_falha_de_provedor_numa_interface_nao_afeta_a_outra(
                     post_chat(client, ok_headers, ok_raw)
                 )
 
+            assert await asyncio.to_thread(second_waiting.wait, TIMEOUT)
+            assert provider.max_in_flight == 1
+            assert not ok_entered.is_set()
+
             release_failure.set()
             fail_result, ok_result = await asyncio.wait_for(
                 asyncio.gather(fail_task, ok_task), TIMEOUT
@@ -494,6 +575,7 @@ async def test_falha_de_provedor_numa_interface_nao_afeta_a_outra(
 
         assert provider.max_in_flight == 1
         assert provider.order == [fail_msg, ok_msg]
+        assert provider.snapshots[1] == [("user", ok_msg)]
         user_id = str(owner_id)
         session = assistant.session_manager.get_or_create_main_session(user_id)
         history = assistant.session_manager.get_history(user_id, session.session_id)
