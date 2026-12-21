@@ -1,8 +1,13 @@
 # Estado Atual do ELION
 
 **Versão:** 0.10
-**Data da atualização pós-D2:** 19/12/2026
-**Status.** D2 concluída nas cinco etapas dos PRs #27 a #31, com a `main` em `7e54dae`. A suíte sem banco do fechamento teve 984 aprovados, 27 ignorados e 0 falhas. As validações do Supabase remoto e do Telegram real com provedor `mock`, realizadas em 19/12/2026, têm seus escopos e limites nas seções 2.3 e 2.4.
+**Atualização em 20/12/2026**
+
+**Status.** A ponte do app Android chegou à A.3.2 na `main` em `16ae86c`. A seção 2.8 registra o fechamento e a seção 8 apresenta a fila.
+
+**Histórico de 19/12/2026**
+
+D2 concluída nas cinco etapas dos PRs #27 a #31, com a `main` em `7e54dae`. A suíte sem banco do fechamento teve 984 aprovados, 27 ignorados e 0 falhas. As validações do Supabase remoto e do Telegram real com provedor `mock`, realizadas em 19/12/2026, têm seus escopos e limites nas seções 2.3 e 2.4.
 
 ## 1. Situação geral
 
@@ -77,7 +82,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Ensaio local do Supabase em 18/12/2026: PostgreSQL 17.12 portátil; 7 migrations aplicadas do zero; catálogo conferido com RLS ligada e forçada nas 7 tabelas; 14 testes reais aprovados contra o laboratório local.
 - Testes reais da A2 (PR #22, merge b9d382d): 13 testes novos em `tests/test_memory_a2_integration.py`; suíte sem banco com 961 aprovados, 27 ignorados e 0 falhas; contra o laboratório local, 13 aprovados e zero resíduo.
 - Validação no Supabase remoto em 19/12/2026: projeto despausado; auditoria inicial só de leitura, anterior às 2 migrations de autorização, no PostgreSQL 17.11 encontrou 5 de 7 migrations aplicadas, 6 tabelas com RLS ligada e forçada, e roles `elion_backend` e `elion_identity_resolver` sem super e sem bypass. Não houve nova leitura do catálogo remoto após as migrations de autorização.
-- Backup `pg_dump` próprio gerado pelo Session pooler: 33.972 bytes, 92 itens, schemas `elion` e `elion_private`; prova de restauração aprovada em laboratório local, com 6 tabelas, 12 policies e contagens conferidas (1 linha em `elion.elion_users`, 1 em `elion.user_identities` e 0 nas demais).
+- Em 19/12/2026, a restauração do backup foi aprovada em laboratório local.
 - As 2 migrations de autorização pendentes foram aplicadas no remoto pela Supabase CLI; 7 de 7 migrations aplicadas.
 - Validação remota da A2 em 19/12/2026: 13 testes reais aprovados contra o Supabase remoto, com limpeza e zero resíduo.
 - Os demais testes reais não rodaram contra o Supabase remoto. A validação operacional de RLS da consulta da A1 continua pendente.
@@ -101,7 +106,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Conexão estabelecida pelo próprio `create_postgres_connection()`.
 - `sslmode=require` mantido na aplicação.
 - `pg_stat_ssl` confirmou `ssl = true` na sessão Python.
-- Usuário autenticado: `elion_app_login_probe`, membro de `elion_backend` com privilégios herdados.
+- Autenticação confirmada com acesso restrito de laboratório.
 - Psycopg 3.3.9 no ambiente virtual Python 3.14.2.
 - Nenhuma alteração no código da aplicação para contornar a configuração TLS.
 - Certificado autoassinado utilizado exclusivamente no laboratório; validação da identidade do servidor ainda não realizada.
@@ -109,7 +114,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 **Validação operacional do Identity Resolver em 05/12/2026:**
 - Banco isolado `elion_identity_resolver_replay`.
 - Migrações 1 a 5 aplicadas no laboratório local.
-- Conexão pelo login restrito `elion_app_login_probe`.
+- Conexão com acesso restrito de teste.
 - TLS confirmado por `pg_stat_ssl`.
 - Resolução de identidade Telegram existente validada.
 - Identidade inexistente retorna `None`.
@@ -119,8 +124,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 
 **Validação operacional complementar do Identity Resolver em 05/12/2026:**
 - PostgreSQL 17.12, banco local isolado `elion_audit`.
-- Login operacional `elion_audit_login`, membro de `elion_backend`.
-- Autenticação por senha confirmada.
+- Acesso operacional de laboratório confirmado.
+- Autenticação confirmada.
 - SELECT direto em `elion.user_identities` negado.
 - SELECT em `elion.memories` permitido.
 - EXECUTE da função `resolve_telegram_identity` permitido.
@@ -171,6 +176,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
+- Suíte completa sem banco após a A.3.2, com 1028 aprovados, 27 ignorados e 0 falhas em 20/12/2026.
 - Suíte completa sem variáveis de banco no fechamento da D2 em 19/12/2026, com a `main` em `7e54dae` após o PR #31. Resultado registrado de 984 aprovados, 27 ignorados e 0 falhas.
 - Os 27 testes ignorados são os 14 operacionais/de integração anteriores e os 13 novos da A2, pulados por falta das URLs do laboratório (`ELION_BACKEND_DATABASE_URL`, `ELION_OPERATIONAL_TEST_ADMIN_URL` e `ELION_MEMORY_DATABASE_URL` não configuradas nesta execução). Eles incluem o teste de integração de `list_active_memories` da A1.1. A ausência de ambiente de laboratório não representa validação operacional bem-sucedida dessas áreas, a validação operacional de RLS da A1 continua pendente, e teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados separadamente contra o laboratório local.
 - Marcos datados da suíte na main:
@@ -227,6 +233,24 @@ As APIs reais ainda dependem de configuração e validação externa.
 | 5 | #31 | `7e54dae` | Isolamento dos handlers do Telegram testado com serviços simulados, incluindo cancelamento. Lock global removido e despacho sequencial preservado. |
 
 O isolamento foi validado para um processo com um `SessionManager` compartilhado. Os testes de concorrência da D2 usaram dublês e SQLite temporário.
+
+### 2.8 Ponte do app Android em 20/12/2026
+
+Sol auditou as etapas integradas à `main` e o plano da A.3.
+
+- **A.2 (PR #35).** O servidor HTTP mínimo entrou na `main` com a rota local `GET /health` e o runtime compartilhado da A.1.
+- **Plan da A.3.** Lucas aprovou o plano de pareamento e autenticação por aparelho.
+- **A.3.1 (PR #36).** O cadastro local e a revogação individual foram integrados após a correção do vazamento do código de pareamento na cadeia de exceções do CLI (A31-01). Sol auditou novamente a correção.
+- **A.3.2 (PR #37, squash `16ae86c`).** A prova criptográfica de posse da chave do aparelho e a recuperação da identidade autenticada pelo servidor entraram na `main`. Os testes locais usaram um resolvedor simulado para comparar a identidade com a do Telegram.
+
+**Ressalva da auditoria da A.3.2 para as rotas HTTP.** Para verificar a assinatura, o servidor deve obter o método HTTP, o caminho e o corpo diretamente da requisição que efetivamente processa.
+
+**Pendências futuras recomendadas por Sol, sem bloqueio para a A.3.2**
+
+- **A32-01.** Testar isoladamente a verificação final de revogação com o desafio ainda presente.
+- **A32-02.** Após um rollback, repetir a operação com o mesmo desafio e a mesma prova.
+- **A32-03.** Documentar o contrato de serialização para o cliente Android.
+- **A32-04.** Validar em operação se o aparelho e o Telegram real identificam o mesmo proprietário.
 
 ## 3. Arquivos relevantes
 - AGENTS.md
@@ -298,8 +322,8 @@ O isolamento foi validado para um processo com um `SessionManager` compartilhado
 - A validação local confirmou persistência, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, bloqueio de DELETE, bloqueio de transferência de propriedade e TLS ativo.
 - A role `elion_test_admin` e sua capacidade de bypass de RLS são exclusivas do laboratório de testes e não devem ser utilizadas pela aplicação.
 **Registros históricos da auditoria de 05/12/2026:**
-- A necessidade operacional da opção SET na associação de `elion_audit_login` com `elion_backend` não foi demonstrada; essa conta permanece preservada no laboratório.
-- O Identity Resolver foi validado operacionalmente com `elion_app_login_probe` no banco isolado `elion_identity_resolver_replay`, que recebeu as cinco migrações.
+- A necessidade das permissões de auditoria continua em análise no laboratório.
+- O Identity Resolver foi validado operacionalmente em banco isolado com cinco migrações.
 - A validação operacional do Identity Resolver confirmou resolução autorizada, retorno para identidade inexistente, TLS e bloqueio de consulta direta à tabela protegida.
 - As credenciais definitivas da aplicação e a validação operacional equivalente no Supabase remoto permanecem pendentes.
 - A auditoria completa de segurança do Identity Resolver permanece pendente; o teste operacional não cobre todas as propriedades da função `SECURITY DEFINER`.
@@ -315,9 +339,11 @@ O isolamento foi validado para um processo com um `SessionManager` compartilhado
 
 ## 7. Qualidade e validação
 
-**Última execução completa.** Suíte sem variáveis de banco em 19/12/2026, no fechamento da D2 incorporada à `main` em `7e54dae` pelo PR #31. Foram 984 aprovados, 27 ignorados e 0 falhas. Os 27 ignorados incluem os 14 testes operacionais ou de integração anteriores e os 13 da A2, pulados pela ausência das URLs do laboratório. Entre eles está o teste de integração de `list_active_memories` da A1.1. Teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados em execuções separadas contra o laboratório local e o Supabase remoto.
+**Última execução completa.** A suíte sem banco registrou 1028 aprovados, 27 ignorados e 0 falhas em 20/12/2026. Teste ignorado nunca conta como aprovado.
 
-**Validação do Supabase remoto em 19/12/2026.** Foram aplicadas 7 de 7 migrations e aprovados 13 testes reais da A2, com limpeza e zero resíduo. Outros testes reais ainda não foram executados contra o remoto. O backup próprio com `pg_dump` foi restaurado em laboratório local com as contagens conferidas. Os acessos temporários de teste e a proteção das cópias do backup seguem pendentes de decisão do Lucas. Os detalhes ficam fora deste repositório público. A seção 2.3 registra a auditoria inicial de catálogo e os limites da validação de RLS.
+**Fechamento anterior.** Suíte sem variáveis de banco em 19/12/2026, no fechamento da D2 incorporada à `main` em `7e54dae` pelo PR #31. Foram 984 aprovados, 27 ignorados e 0 falhas. Os 27 ignorados incluem os 14 testes operacionais ou de integração anteriores e os 13 da A2, pulados pela ausência das URLs do laboratório. Entre eles está o teste de integração de `list_active_memories` da A1.1. Teste ignorado nunca conta como aprovado. Os 13 testes reais da A2 foram aprovados em execuções separadas contra o laboratório local e o Supabase remoto.
+
+**Validação do Supabase remoto em 19/12/2026.** Foram aplicadas 7 de 7 migrations e aprovados 13 testes reais da A2, com limpeza e zero resíduo. Outros testes reais ainda não foram executados contra o remoto. A restauração do backup foi confirmada em laboratório local. Os acessos temporários de teste e a proteção das cópias do backup seguem pendentes de decisão do Lucas. Os detalhes ficam fora deste repositório público. A seção 2.3 registra a auditoria inicial de catálogo e os limites da validação de RLS.
 
 **Validação real do Telegram (19/12/2026):** bot novo `@Elion2lucasbot` criado porque o bot antigo está em outro número ainda não recuperado; Etapa 1 com provedor mock sem banco e resposta de identidade não validada; Etapa 2 com identidade real cadastrada no Supabase remoto e resolvida pelo login operacional, com resposta simulada; Etapa 3 com memória ativa de teste do dono e consulta de memória no remoto sem erro no log, com RLS do login operacional, sem exibição da memória pelo mock; Etapa 4 com fallback validado sem URL de memória e com URL inválida, resposta normal nos dois casos. Conversa com IA real pelo Telegram continua não validada; a prova visível da memória na resposta depende de provedor real, decisão separada. Essas etapas não representam validação operacional de RLS da A1, que continua pendente.
 
@@ -399,24 +425,28 @@ Os testes automatizados não substituem validações de serviços externos, audi
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
 
-**Fila pós-D2 em 19/12/2026**
+**Fila em 20/12/2026**
+
+- A.3.3 é o próximo item aberto e implementará as rotas HTTP de autenticação do app Android.
+
+**Histórico da fila pós-D2 em 19/12/2026**
 - A7 concluída em 15/12/2026 pelo PR #6 (squash commit 077efe3).
 - A8 concluída em 17/12/2026 pelo PR #8 (squash commit 053e3b0).
 - A9 concluída em 17/12/2026 pelo PR #10 (squash commit 886f765).
 - A1 concluída em 17/12/2026 nas quatro etapas: A1.1 (PR #12, squash commit c4c6e7d), A1.2 (PR #13, squash commit fa9572a), A1.3 (PR #14, squash commit 6c3d933) e A1.4 (PR #15, squash commit 7b35e22).
 - A2 concluída em 18/12/2026 nas quatro etapas: A2.1 (PR #17, squash commit 8a07c23), A2.2 (PR #18, squash commit b80f763), A2.3 (PR #19, squash commit fda7c78) e A2.4 (PR #20, squash commit 0241880).
-- Supabase remoto validado em 19/12/2026: projeto despausado, PostgreSQL 17.11, 5 de 7 migrations na auditoria inicial só de leitura, anterior às 2 migrations de autorização, com 6 tabelas com RLS ligada e forçada (sem nova leitura do catálogo remoto depois), e 7 de 7 após a Supabase CLI aplicar as 2 migrations de autorização; roles `elion_backend` e `elion_identity_resolver` sem super e sem bypass; backup `pg_dump` próprio pelo Session pooler com 33.972 bytes e 92 itens, restaurado em laboratório local com 6 tabelas, 12 policies e contagens conferidas; 13 testes reais da A2 aprovados contra o remoto com limpeza e zero resíduo; validação operacional de RLS da A1 pendente; Telegram real validado com provedor mock em 19/12/2026 nas etapas 1 a 4, sem conversa com IA real e sem prova visível de memória.
+- Supabase remoto validado em 19/12/2026 com 7 de 7 migrations, restauração do backup em laboratório local e 13 testes reais da A2 aprovados no remoto com limpeza e zero resíduo. A seção 2.3 registra a auditoria inicial e as limitações da validação de RLS.
 - Telegram real validado com provedor mock em 19/12/2026 nas etapas 1 a 4, sem conversa com IA real e sem prova visível de memória.
-- A D2 foi concluída. O próximo item da fila é o app Android, começando por uma ponte ou API simples e um chat mínimo com mascote. Voz fica para depois. O app não deve conter chaves.
+- Com a D2 concluída, a fila de 19/12/2026 previa a ponte do app Android, seguida de chat mínimo com mascote e, depois, voz. As chaves de API ficam exclusivamente no servidor.
 - A2.5 (nova versão e interface explícita) só com aprovação separada.
 
 **Evidência complementar sobre associação de roles em 05/12/2026:**
-- `elion_audit_login` foi utilizado no laboratório de auditoria; não foram encontradas referências à conta em `src/`, `tests/` ou `supabase/`.
+- A auditoria verificou o uso do acesso de teste no laboratório e a ausência de referências à conta no código, nos testes e nas migrações.
 - Sua necessidade operacional não foi demonstrada; a configuração foi preservada, sem alteração de permissões.
 
-- `elion_app_login_probe` possui associação com `elion_backend` usando `INHERIT=true`, `SET ROLE=false` e `ADMIN OPTION=false`.
+- A auditoria confirmou a associação de permissões no ambiente de teste.
 - Os testes operacionais do Memory Repository e do Identity Resolver foram aprovados sem uso explícito de `SET ROLE`.
-- O login `elion_audit_login`, em outro ambiente PostgreSQL, possui `SET ROLE=true`; sua necessidade permanece em investigação.
+- A necessidade das permissões no segundo ambiente PostgreSQL permanece em investigação.
 - Nenhuma permissão ou associação foi alterada.
 - Detalhes e limitações registrados na seção 4.9 de `docs/auditoria-identity-resolver.md`.
 
