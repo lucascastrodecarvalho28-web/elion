@@ -19,6 +19,7 @@ CHAT_WINDOW_SECONDS = 60
 
 
 def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
+    """Cota em memória: vale para um processo único; múltiplos workers exigiriam armazenamento compartilhado."""
     quota_lock = Lock()
     quota = {}
 

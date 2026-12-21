@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import sqlite3
-from threading import Event
+from threading import Event, Lock
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
@@ -586,6 +586,65 @@ async def test_cota_por_proprietario_isolada_e_compartilhada_entre_aparelhos(
     device_second = await enroll(client, registry, key_second)
     headers_second = await proof(client, key_second, raw_a, device_second, path="/chat")
     assert (await post_chat(client, headers_second, raw_a)).status_code == 429
+
+
+@pytest.mark.anyio
+async def test_concorrencia_de_21_pedidos_autenticados_admite_20_e_recusa_1(
+    client, registry, assistant, monkeypatch
+):
+    now = 100
+    monkeypatch.setattr(chat_routes, "monotonic", lambda: now)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    raw = body("Oi")
+    headers_list = [
+        await proof(client, key, raw, device, path="/chat") for _ in range(21)
+    ]
+    assert len({headers["X-Elion-Challenge"] for headers in headers_list}) == 21
+    calls = 0
+    calls_lock = Lock()
+
+    def fake_process(*args, **kwargs):
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        return "ok"
+
+    monkeypatch.setattr(assistant, "process_message", fake_process)
+    responses = await asyncio.gather(
+        *(post_chat(client, headers, raw) for headers in headers_list)
+    )
+
+    statuses = [response.status_code for response in responses]
+    assert statuses.count(200) == 20
+    assert statuses.count(429) == 1
+    assert calls == 20
+
+
+@pytest.mark.anyio
+async def test_replay_do_desafio_recusado_por_cota_recebe_401(
+    client, registry, assistant, monkeypatch
+):
+    now = 100
+    monkeypatch.setattr(chat_routes, "monotonic", lambda: now)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    spy = spy_assistant(monkeypatch, assistant)
+    raw = body("Oi")
+    for _ in range(20):
+        headers = await proof(client, key, raw, device, path="/chat")
+        assert (await post_chat(client, headers, raw)).status_code == 200
+
+    rejected_headers = await proof(client, key, raw, device, path="/chat")
+    rejected = await post_chat(client, rejected_headers, raw)
+    assert rejected.status_code == 429
+    assert spy.call_count == 20
+
+    replay = await post_chat(client, rejected_headers, raw)
+    assert replay.status_code == 401
+    assert replay.headers["cache-control"] == "no-store"
+    assert replay.json() == {"detail": "Autenticação recusada."}
+    assert spy.call_count == 20
 
 
 @pytest.mark.anyio
