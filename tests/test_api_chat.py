@@ -545,6 +545,33 @@ async def test_ausencia_de_modelo_recebe_502_generico(
 
 
 @pytest.mark.anyio
+async def test_sem_provider_nem_roteador_recebe_502_generico_sem_eco(
+    client, registry, assistant, monkeypatch, caplog, capsys
+):
+    marker = "marcador-ficticio-A43"
+    assistant.provider = None
+    assistant.model_router = None
+    spy = spy_assistant(monkeypatch, assistant)
+    key = generate_key()
+    device = await enroll(client, registry, key)
+    raw = body(marker)
+    headers = await proof(client, key, raw, device, path="/chat")
+    caplog.set_level(logging.DEBUG)
+
+    result = await post_chat(client, headers, raw)
+
+    assert result.status_code == 502
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {
+        "detail": "Não foi possível obter resposta do provedor de IA."
+    }
+    assert marker not in result.text + repr(result.headers) + caplog.text + str(capsys.readouterr())
+    spy.assert_called_once_with(
+        marker, user_id=str(registry.owner_id), owner_id=registry.owner_id
+    )
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("invalid", [
     AssistantResult("texto", None),
     AssistantResult("texto", ExecutionMetadata(status="unknown")),
