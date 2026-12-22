@@ -38,6 +38,37 @@ def provider():
             yield DeepSeekAIProvider()
 
 
+def test_deepseek_usa_timeout_configuravel_por_ambiente():
+    with patch.dict(
+        "os.environ",
+        {
+            "DEEPSEEK_API_KEY": "test-key",
+            "ELION_PROVIDER_TIMEOUT_SECONDS": "12.5",
+        },
+        clear=True,
+    ):
+        with patch("elion.core.providers.deepseek.OpenAI") as openai_mock:
+            provider = DeepSeekAIProvider()
+
+    assert provider.timeout_seconds == 12.5
+    assert openai_mock.call_args.kwargs["timeout"] == 12.5
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "invalido"])
+def test_deepseek_rejeita_timeout_invalido(value):
+    with patch.dict(
+        "os.environ",
+        {
+            "DEEPSEEK_API_KEY": "test-key",
+            "ELION_PROVIDER_TIMEOUT_SECONDS": value,
+        },
+        clear=True,
+    ):
+        with patch("elion.core.providers.deepseek.OpenAI"):
+            with pytest.raises(ValueError, match="ELION_PROVIDER_TIMEOUT_SECONDS"):
+                DeepSeekAIProvider()
+
+
 def test_mapeia_authentication_error_real(provider):
     request = httpx.Request("POST", "https://api.deepseek.com")
     error = AuthenticationError(

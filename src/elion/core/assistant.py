@@ -1,11 +1,13 @@
 import logging
-from time import perf_counter
+from concurrent.futures import Future
+from threading import Thread
+from time import monotonic, perf_counter
 from uuid import UUID
 from elion.core.routing.model_router import ModelRouter
 from elion.core.routing.task_profile import TaskProfile
 from elion.core.task_interpreter import TaskInterpreter, TaskInterpretation
 
-from elion.core.providers.base import BaseAIProvider
+from elion.core.providers.base import BaseAIProvider, resolve_provider_timeout
 from elion.core.execution.metadata import AssistantResult, ExecutionMetadata
 from elion.core.usage.models import TokenUsage
 from elion.core.usage.pricing_registry import PricingRegistry
@@ -13,7 +15,7 @@ from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.config import create_conversation_storage
 from elion.core.conversation.models import ConversationMessage
 from elion.core.context.assembly import ContextAssembly
-from elion.core.recovery.executor import RecoveryExecutor
+from elion.core.recovery.executor import DeadlineCoordinator, RecoveryExecutor
 
 from elion.core.errors import (
     ProviderError,
@@ -43,8 +45,12 @@ class ElionAssistant:
         recovery_executor: RecoveryExecutor | None = None,
         context_assembly: ContextAssembly | None = None,
         memory_repository=None,
+        provider_timeout_seconds: float | None = None,
     ):
         self.provider = provider
+        self.provider_timeout_seconds = resolve_provider_timeout(
+            provider_timeout_seconds
+        )
         self.pricing_registry = pricing_registry
         self.model_router = model_router
         self.task_interpreter = task_interpreter or TaskInterpreter()
@@ -196,9 +202,13 @@ class ElionAssistant:
                 )
 
                 if self.model_router is not None:
-                    result = self.recovery_executor.execute(
-                        candidates,
-                        conversation,
+                    result = self._call_provider_with_timeout(
+                        lambda deadline, coordinator: self.recovery_executor.execute(
+                            candidates,
+                            conversation,
+                            deadline=deadline,
+                            coordinator=coordinator,
+                        )
                     )
 
                     response = result.response
@@ -213,8 +223,10 @@ class ElionAssistant:
                         )
                     usage = result.usage
                 else:
-                    attempt = selected_provider.generate_conversation_result(
-                        conversation
+                    attempt = self._call_provider_with_timeout(
+                        lambda _deadline, _coordinator: selected_provider.generate_conversation_result(
+                            conversation
+                        )
                     )
                     response = attempt.response
                     usage = attempt.usage
@@ -310,6 +322,33 @@ class ElionAssistant:
                 unexpected_error.elion_task_interpretation = interpretation
 
         return AssistantResult(response, metadata, interpretation)
+
+    def _call_provider_with_timeout(self, call):
+        """Limita o turno ao prazo total; resultado atrasado é descartado."""
+        deadline = monotonic() + self.provider_timeout_seconds
+        coordinator = DeadlineCoordinator()
+        future = Future()
+
+        def run():
+            try:
+                future.set_result(call(deadline, coordinator))
+            except BaseException as error:
+                future.set_exception(error)
+
+        worker = Thread(
+            target=run,
+            name="elion-provider-call",
+            daemon=True,
+        )
+        worker.start()
+
+        try:
+            return future.result(timeout=max(0.0, deadline - monotonic()))
+        except TimeoutError:
+            coordinator.expire()
+            raise ProviderTimeoutError(
+                "Tempo limite excedido ao consultar o provedor de IA."
+            ) from None
 
     @staticmethod
     def _provider_error_response(error: ProviderError) -> str:

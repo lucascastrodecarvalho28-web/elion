@@ -1,8 +1,46 @@
+import math
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from elion.core.providers.capabilities import ProviderCapabilities
 from elion.core.usage.models import TokenUsage
+
+
+DEFAULT_PROVIDER_TIMEOUT_SECONDS = 30.0
+PROVIDER_TIMEOUT_ENV = "ELION_PROVIDER_TIMEOUT_SECONDS"
+
+
+def resolve_provider_timeout(value: float | None = None) -> float:
+    """Valida o prazo total do provedor, vindo do ambiente ou explícito."""
+    if value is None:
+        raw = os.getenv(PROVIDER_TIMEOUT_ENV)
+        if raw is None or not raw.strip():
+            return DEFAULT_PROVIDER_TIMEOUT_SECONDS
+
+        try:
+            timeout = float(raw.strip())
+        except ValueError:
+            raise ValueError(
+                f"{PROVIDER_TIMEOUT_ENV} precisa ser um número."
+            ) from None
+
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(
+                f"{PROVIDER_TIMEOUT_ENV} precisa ser maior que zero e finito."
+            )
+        return timeout
+
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(
+            "provider_timeout_seconds precisa ser um número maior que zero e finito."
+        )
+    return float(value)
 
 
 @dataclass(frozen=True)

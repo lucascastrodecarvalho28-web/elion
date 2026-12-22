@@ -693,3 +693,180 @@ def test_resultado_atrasado_nao_interrompe_sondagem(
 
     assert breaker.state is CircuitState.CLOSED
     assert breaker.failure_count == 0
+
+
+def test_executor_prazo_expirado_libera_sondagem_half_open(conversation, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: clock[0],
+    )
+    monkeypatch.setattr(
+        "elion.core.recovery.executor.monotonic",
+        lambda: clock[0],
+    )
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+    breaker.record_failure()
+    clock[0] += 30
+
+    late = FakeProvider("shared:model", [])
+
+    def late_result(_):
+        late.calls += 1
+        clock[0] += 1
+        raise ProviderConnectionError("Falha atrasada")
+
+    late.generate_conversation_result = late_result
+    executor = RecoveryExecutor(
+        policy=RecoveryPolicy(max_retries=1),
+        circuit_breakers={"shared:model": breaker},
+    )
+
+    with pytest.raises(ProviderTimeoutError):
+        executor.execute([late], conversation, deadline=131.0)
+
+    assert late.calls == 1
+    assert breaker.state is CircuitState.OPEN
+    assert breaker.failure_count == 1
+
+    clock[0] = 162.0
+    recovery = FakeProvider("shared:model", ["Resposta recuperada"])
+
+    result = executor.execute([recovery], conversation, deadline=200.0)
+
+    assert result.response == "Resposta recuperada"
+    assert recovery.calls == 1
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 0
+
+
+def test_executor_registra_sondagem_antes_do_prazo_no_acquire_initial(
+    conversation, monkeypatch
+):
+    clock = [100.0]
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: clock[0],
+    )
+    monkeypatch.setattr(
+        "elion.core.recovery.executor.monotonic",
+        lambda: clock[0],
+    )
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+    breaker.record_failure()
+    clock[0] += 30
+
+    original_acquire = breaker.acquire_request
+    old_generations = []
+    advanced = [False]
+
+    def acquire_and_expire_deadline():
+        generation = original_acquire()
+        if generation is not None and not advanced[0]:
+            advanced[0] = True
+            old_generations.append(generation)
+            clock[0] += 1
+        return generation
+
+    monkeypatch.setattr(breaker, "acquire_request", acquire_and_expire_deadline)
+
+    late = FakeProvider("shared:model", ["Não deveria executar"])
+    executor = RecoveryExecutor(
+        policy=RecoveryPolicy(max_retries=1),
+        circuit_breakers={"shared:model": breaker},
+    )
+
+    with pytest.raises(ProviderTimeoutError):
+        executor.execute([late], conversation, deadline=131.0)
+
+    assert advanced[0] is True
+    assert late.calls == 0
+    assert breaker.state is CircuitState.OPEN
+    assert breaker.failure_count == 1
+
+    clock[0] += 30
+    recovery = FakeProvider("shared:model", ["Resposta recuperada"])
+
+    result = executor.execute([recovery], conversation, deadline=200.0)
+
+    assert result.response == "Resposta recuperada"
+    assert recovery.calls == 1
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 0
+
+    breaker.record_failure(old_generations[0])
+    breaker.record_success(old_generations[0])
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 0
+
+
+def test_executor_registra_sondagem_antes_do_prazo_no_retry(
+    conversation, monkeypatch
+):
+    clock = [100.0]
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: clock[0],
+    )
+    monkeypatch.setattr(
+        "elion.core.recovery.executor.monotonic",
+        lambda: clock[0],
+    )
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+
+    original_acquire = breaker.acquire_request
+    acquire_calls = [0]
+    retry_advanced = [False]
+    old_generations = []
+
+    def acquire_retry_and_expire_deadline():
+        acquire_calls[0] += 1
+        if acquire_calls[0] == 1:
+            return original_acquire()
+
+        if not retry_advanced[0]:
+            retry_advanced[0] = True
+            clock[0] += 30
+            generation = original_acquire()
+            if generation is not None:
+                old_generations.append(generation)
+                clock[0] += 1
+            return generation
+
+        return original_acquire()
+
+    monkeypatch.setattr(
+        breaker, "acquire_request", acquire_retry_and_expire_deadline
+    )
+
+    primary = FakeProvider(
+        "shared:model",
+        [ProviderConnectionError("Falha atual")],
+    )
+    executor = RecoveryExecutor(
+        policy=RecoveryPolicy(max_retries=1),
+        circuit_breakers={"shared:model": breaker},
+    )
+
+    with pytest.raises(ProviderTimeoutError):
+        executor.execute([primary], conversation, deadline=131.0)
+
+    assert acquire_calls[0] == 2
+    assert primary.calls == 1
+    assert breaker.state is CircuitState.OPEN
+    assert breaker.failure_count == 1
+
+    clock[0] += 30
+    recovery = FakeProvider("shared:model", ["Resposta recuperada"])
+
+    result = executor.execute([recovery], conversation, deadline=200.0)
+
+    assert result.response == "Resposta recuperada"
+    assert recovery.calls == 1
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 0
+
+    breaker.record_failure(old_generations[0])
+    breaker.record_success(old_generations[0])
+    assert breaker.state is CircuitState.CLOSED
+    assert breaker.failure_count == 0

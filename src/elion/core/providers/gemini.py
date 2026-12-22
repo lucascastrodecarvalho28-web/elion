@@ -12,7 +12,11 @@ from elion.core.errors import (
     ProviderRateLimitError,
     ProviderResponseError,
 )
-from elion.core.providers.base import BaseAIProvider, ProviderResult
+from elion.core.providers.base import (
+    BaseAIProvider,
+    ProviderResult,
+    resolve_provider_timeout,
+)
 from elion.core.usage.models import TokenUsage
 
 
@@ -22,7 +26,7 @@ class GeminiAIProvider(BaseAIProvider):
     provider_name = "gemini"
     model_name = "gemini-3.5-flash"
 
-    def __init__(self):
+    def __init__(self, timeout_seconds: float | None = None):
         api_key = os.getenv("GEMINI_API_KEY")
 
         if not api_key:
@@ -30,17 +34,8 @@ class GeminiAIProvider(BaseAIProvider):
                 "A variável de ambiente GEMINI_API_KEY não foi configurada."
             )
 
-        try:
-            timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "60000"))
-        except ValueError:
-            raise ValueError(
-                "GEMINI_TIMEOUT_MS precisa ser um número inteiro."
-            ) from None
-
-        if timeout_ms <= 0:
-            raise ValueError(
-                "GEMINI_TIMEOUT_MS precisa ser maior que zero."
-            )
+        self.timeout_seconds = resolve_provider_timeout(timeout_seconds)
+        timeout_ms = max(1, int(round(self.timeout_seconds * 1000)))
 
         self.timeout_ms = timeout_ms
 
