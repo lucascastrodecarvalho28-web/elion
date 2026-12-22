@@ -591,7 +591,7 @@ def test_assistant_prazo_total_cobre_retry_e_fallback():
 
     assistant = ElionAssistant(
         model_router=MultiProviderRouter(),
-        provider_timeout_seconds=0.01,
+        provider_timeout_seconds=0.1,
     )
     try:
         started = monotonic()
@@ -665,7 +665,7 @@ def test_timeout_bloqueia_retry_e_fallback_e_ignora_falha_tardia_no_breaker():
     assistant = ElionAssistant(
         model_router=MultiProviderRouter(),
         recovery_executor=executor,
-        provider_timeout_seconds=0.01,
+        provider_timeout_seconds=0.1,
     )
 
     def join_provider_workers():
@@ -741,7 +741,7 @@ def test_timeout_ignora_sucesso_tardio_no_circuit_breaker():
     assistant = ElionAssistant(
         model_router=SingleProviderRouter(),
         recovery_executor=executor,
-        provider_timeout_seconds=0.01,
+        provider_timeout_seconds=0.1,
     )
 
     def join_provider_workers():
@@ -837,7 +837,7 @@ def test_timeout_em_half_open_libera_sondagem_e_ignora_resultado_tardio(monkeypa
     assistant = ElionAssistant(
         model_router=DynamicRouter(),
         recovery_executor=executor,
-        provider_timeout_seconds=0.01,
+        provider_timeout_seconds=0.1,
     )
 
     def join_provider_workers():

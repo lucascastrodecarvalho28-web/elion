@@ -137,11 +137,10 @@ class RecoveryExecutor:
             if generation is None:
                 continue
 
+            coordinator.register_probe(breaker, generation)
             retries_done = 0
 
             while True:
-                self._check_deadline(deadline, coordinator)
-                coordinator.register_probe(breaker, generation)
                 self._check_deadline(deadline, coordinator)
                 try:
                     last_attempted_provider_id = provider_id
@@ -170,6 +169,9 @@ class RecoveryExecutor:
                         self._check_deadline(deadline, coordinator)
                         retry_generation = breaker.acquire_request()
                         if retry_generation is not None:
+                            coordinator.register_probe(
+                                breaker, retry_generation
+                            )
                             generation = retry_generation
                             retries_done += 1
                             continue
