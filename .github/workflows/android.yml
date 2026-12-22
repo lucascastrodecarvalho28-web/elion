@@ -36,6 +36,10 @@ jobs:
           fi
           chmod +x gradlew
 
+      - name: Rodar testes JVM
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --no-daemon
+
       - name: Compilar APK debug
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
