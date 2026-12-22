@@ -1,0 +1,545 @@
+package com.elion.app.network
+
+import android.content.SharedPreferences
+import com.elion.app.data.DeviceIdStore
+import com.elion.app.protocol.AuthChallenge
+import com.elion.app.protocol.ChatReply
+import com.elion.app.protocol.ElionErrorKind
+import com.elion.app.protocol.ElionOutcome
+import com.elion.app.protocol.ElionProtocol
+import com.elion.app.protocol.PairingSuccess
+import com.elion.app.protocol.genericMessage
+import com.elion.app.security.ElionSigner
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.math.BigInteger
+import java.net.InetSocketAddress
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+
+class ElionHttpClientTest {
+    private val deviceId = "11111111-1111-4111-8111-111111111111"
+    private val requestId = "11111111-1111-4111-8111-222222222222"
+    private val nonce = "0123456789abcdef".repeat(4)
+    private val nonce2 = "fedcba9876543210".repeat(4)
+    private val marker = "B3_MARKER_SECRETO"
+
+    private lateinit var server: HttpServer
+    private lateinit var baseUrl: String
+    private lateinit var signer: FakeSigner
+    private lateinit var client: ElionHttpClient
+    private val requests = mutableListOf<RecordedRequest>()
+    private var responder: (RecordedRequest) -> Response = { Response(500, "{}") }
+
+    @Before
+    fun setUp() {
+        requests.clear()
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange -> handle(exchange) }
+        server.start()
+        baseUrl = "http://127.0.0.1:${server.address.port}"
+        signer = FakeSigner()
+        client = ElionHttpClient(baseUrl, signer)
+    }
+
+    @After
+    fun tearDown() {
+        server.stop(0)
+    }
+
+    private fun handle(exchange: HttpExchange) {
+        val body = exchange.requestBody.use { it.readBytes() }
+        val headers = exchange.requestHeaders.entries.associate { entry ->
+            entry.key to (entry.value.firstOrNull() ?: "")
+        }
+        val request = RecordedRequest(exchange.requestMethod, exchange.requestURI.path, headers, body)
+        requests.add(request)
+        val response = responder(request)
+        val bytes = response.body.toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.responseHeaders.add("Cache-Control", "no-store")
+        exchange.sendResponseHeaders(response.status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    private fun challengeResponse(device: String = deviceId, challenge: String = nonce) =
+        Response(200, "{\"device_id\":\"$device\",\"challenge\":\"$challenge\",\"expires_in\":60}")
+
+    @Test
+    fun `health aceita somente resposta estrita`() {
+        responder = { Response(200, "{\"status\":\"ok\"}") }
+        val ok = client.health()
+        assertTrue(ok is ElionOutcome.Success)
+        assertEquals("GET", requests[0].method)
+        assertEquals("/health", requests[0].path)
+        assertEquals(0, requests[0].body.size)
+
+        responder = { Response(200, "{\"status\":\"ok\",\"extra\":1}") }
+        val invalid = client.health()
+        assertTrue(invalid is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_RESPONSE, (invalid as ElionOutcome.Failure).kind)
+
+        responder = { Response(503, "{\"detail\":\"$marker\"}") }
+        val unavailable = client.health()
+        assertTrue(unavailable is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.SERVICE_UNAVAILABLE, (unavailable as ElionOutcome.Failure).kind)
+        assertFalse((unavailable as ElionOutcome.Failure).message.contains(marker))
+    }
+
+    @Test
+    fun `pareamento envia chave publica, corpo exato e prova assinada`() {
+        val code = "AAAA-AAAA-AAAA-AAAA"
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> challengeResponse()
+                "/auth/pair" -> Response(201, "{\"paired\":true,\"device_id\":\"$deviceId\"}")
+                else -> Response(404, "{}")
+            }
+        }
+
+        val challengeOutcome = client.requestChallengeForPair()
+        assertTrue(challengeOutcome is ElionOutcome.Success)
+        val challenge = (challengeOutcome as ElionOutcome.Success).value
+        assertEquals(deviceId, challenge.deviceId)
+        assertEquals(nonce, challenge.nonceHex)
+
+        val pairOutcome = client.pair(code, challenge)
+        assertTrue(pairOutcome is ElionOutcome.Success)
+        assertEquals(deviceId, (pairOutcome as ElionOutcome.Success).value.deviceId)
+
+        assertEquals(2, requests.size)
+        val challengeReq = requests[0]
+        val publicKey = signer.publicKeyUncompressedHex()
+        assertEquals("POST", challengeReq.method)
+        assertEquals("/auth/challenge", challengeReq.path)
+        assertEquals(
+            "{\"purpose\":\"pair\",\"public_key\":\"$publicKey\"}",
+            String(challengeReq.body, Charsets.UTF_8),
+        )
+        assertTrue(publicKey.matches(Regex("^04[0-9a-f]{128}$")))
+
+        val pairReq = requests[1]
+        assertEquals("POST", pairReq.method)
+        assertEquals("/auth/pair", pairReq.path)
+        assertEquals(code, String(pairReq.body, Charsets.UTF_8))
+        assertEquals(deviceId, pairReq.header("X-Elion-Device-Id"))
+        assertEquals(nonce, pairReq.header("X-Elion-Challenge"))
+        assertEquals(publicKey, pairReq.header("X-Elion-Public-Key"))
+        val message = ElionProtocol.signedMessage(
+            deviceId,
+            nonce,
+            "pair",
+            "POST",
+            "/auth/pair",
+            pairReq.body,
+        )
+        val signature = pairReq.header("X-Elion-Signature")
+        assertNotNull(signature)
+        assertTrue(signer.verify(message, signature!!))
+        assertTrue(ElionProtocol.isValidSignatureHex(signature))
+    }
+
+    @Test
+    fun `check pede desafio e assina POST auth check com corpo vazio`() {
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> challengeResponse()
+                "/auth/check" -> Response(200, "{\"authenticated\":true}")
+                else -> Response(404, "{}")
+            }
+        }
+
+        val outcome = client.check(deviceId)
+        assertTrue(outcome is ElionOutcome.Success)
+        assertEquals(2, requests.size)
+        assertEquals(
+            "{\"purpose\":\"authenticate\",\"device_id\":\"$deviceId\"}",
+            String(requests[0].body, Charsets.UTF_8),
+        )
+        val checkReq = requests[1]
+        assertEquals("POST", checkReq.method)
+        assertEquals("/auth/check", checkReq.path)
+        assertEquals(0, checkReq.body.size)
+        assertEquals(deviceId, checkReq.header("X-Elion-Device-Id"))
+        assertEquals(nonce, checkReq.header("X-Elion-Challenge"))
+        val message = ElionProtocol.signedMessage(
+            deviceId,
+            nonce,
+            "authenticate",
+            "POST",
+            "/auth/check",
+            ByteArray(0),
+        )
+        assertTrue(signer.verify(message, checkReq.header("X-Elion-Signature")!!))
+    }
+
+    @Test
+    fun `check recusa desafio com device id diferente sem chamar a rota`() {
+        responder = { challengeResponse(device = "22222222-2222-4222-8222-222222222222") }
+        val outcome = client.check(deviceId)
+        assertTrue(outcome is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_RESPONSE, (outcome as ElionOutcome.Failure).kind)
+        assertEquals(1, requests.size)
+        assertEquals("/auth/challenge", requests[0].path)
+    }
+
+    @Test
+    fun `chat assina os bytes exatos do corpo e devolve resposta`() {
+        val message = "Olá \"Elion\"\nlinha 2"
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> challengeResponse()
+                "/chat" -> Response(200, "{\"response\":\"Resposta simulada: Olá\"}")
+                else -> Response(404, "{}")
+            }
+        }
+
+        val outcome = client.chat(deviceId, requestId, message)
+        assertTrue(outcome is ElionOutcome.Success)
+        assertEquals("Resposta simulada: Olá", (outcome as ElionOutcome.Success).value.text)
+        assertEquals(2, requests.size)
+        assertEquals(
+            "{\"purpose\":\"authenticate\",\"device_id\":\"$deviceId\"}",
+            String(requests[0].body, Charsets.UTF_8),
+        )
+        val chatReq = requests[1]
+        assertEquals("POST", chatReq.method)
+        assertEquals("/chat", chatReq.path)
+        assertEquals(
+            "{\"request_id\":\"$requestId\",\"message\":\"Olá \\\"Elion\\\"\\nlinha 2\"}",
+            String(chatReq.body, Charsets.UTF_8),
+        )
+        assertEquals(deviceId, chatReq.header("X-Elion-Device-Id"))
+        assertEquals(nonce, chatReq.header("X-Elion-Challenge"))
+        val signed = ElionProtocol.signedMessage(
+            deviceId,
+            nonce,
+            "authenticate",
+            "POST",
+            "/chat",
+            chatReq.body,
+        )
+        assertTrue(signer.verify(signed, chatReq.header("X-Elion-Signature")!!))
+    }
+
+    @Test
+    fun `reenvio idempotente usa novo desafio e nova assinatura com mesmo corpo`() {
+        val message = "Mensagem repetida"
+        var challengeCount = 0
+        var chatCount = 0
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> {
+                    challengeCount++
+                    challengeResponse(challenge = if (challengeCount == 1) nonce else nonce2)
+                }
+                "/chat" -> {
+                    chatCount++
+                    if (chatCount == 1) {
+                        Response(401, "{\"detail\":\"$marker\"}")
+                    } else {
+                        Response(200, "{\"response\":\"Resposta após reenvio\"}")
+                    }
+                }
+                else -> Response(404, "{}")
+            }
+        }
+
+        val first = client.chat(deviceId, requestId, message)
+        assertTrue(first is ElionOutcome.Failure)
+        val firstFailure = first as ElionOutcome.Failure
+        assertEquals(ElionErrorKind.UNAUTHORIZED, firstFailure.kind)
+        assertEquals(genericMessage(ElionErrorKind.UNAUTHORIZED), firstFailure.message)
+        assertFalse(firstFailure.message.contains(marker))
+
+        val second = client.chat(deviceId, requestId, message)
+        assertTrue(second is ElionOutcome.Success)
+        assertEquals("Resposta após reenvio", (second as ElionOutcome.Success).value.text)
+
+        assertEquals(4, requests.size)
+        val firstChat = requests[1]
+        val secondChat = requests[3]
+        assertTrue(firstChat.body.contentEquals(secondChat.body))
+        assertEquals(requestId, requestIdOf(firstChat.body))
+        assertEquals(nonce, firstChat.header("X-Elion-Challenge"))
+        assertEquals(nonce2, secondChat.header("X-Elion-Challenge"))
+
+        val firstSig = firstChat.header("X-Elion-Signature")!!
+        val secondSig = secondChat.header("X-Elion-Signature")!!
+        assertFalse(firstSig == secondSig)
+        val firstMessage = ElionProtocol.signedMessage(
+            deviceId, nonce, "authenticate", "POST", "/chat", firstChat.body,
+        )
+        val secondMessage = ElionProtocol.signedMessage(
+            deviceId, nonce2, "authenticate", "POST", "/chat", secondChat.body,
+        )
+        assertTrue(signer.verify(firstMessage, firstSig))
+        assertTrue(signer.verify(secondMessage, secondSig))
+    }
+
+    @Test
+    fun `erros HTTP viram categorias com mensagens estaticas sem vazamento`() {
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> challengeResponse()
+                "/chat" -> Response(413, "{\"detail\":\"$marker\"}")
+                else -> Response(404, "{}")
+            }
+        }
+        val tooLarge = client.chat(deviceId, requestId, "ok")
+        assertTrue(tooLarge is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.PAYLOAD_TOO_LARGE, (tooLarge as ElionOutcome.Failure).kind)
+        assertEquals("Mensagem muito grande.", tooLarge.message)
+        assertFalse(tooLarge.message.contains(marker))
+
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> challengeResponse()
+                "/chat" -> Response(502, "{\"detail\":\"$marker\"}")
+                else -> Response(404, "{}")
+            }
+        }
+        val provider = client.chat(deviceId, requestId, "ok")
+        assertTrue(provider is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.PROVIDER_UNAVAILABLE, (provider as ElionOutcome.Failure).kind)
+        assertEquals(genericMessage(ElionErrorKind.PROVIDER_UNAVAILABLE), provider.message)
+        assertFalse(provider.message.contains(marker))
+
+        responder = { Response(200, "{\"device_id\":\"$deviceId\",\"challenge\":\"$marker\",\"expires_in\":60}") }
+        val malformed = client.check(deviceId)
+        assertTrue(malformed is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_RESPONSE, (malformed as ElionOutcome.Failure).kind)
+        assertFalse((malformed as ElionOutcome.Failure).message.contains(marker))
+    }
+
+    @Test
+    fun `cliente recusa qualquer base que nao seja 127_0_0_1 http`() {
+        val invalidBases = listOf(
+            "http://localhost:8000",
+            "http://192.168.0.10:8000",
+            "https://127.0.0.1:8000",
+            "http://127.0.0.1:8000/extra",
+            "http://127.0.0.1:8000?x=1",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1",
+        )
+        for (bad in invalidBases) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ElionHttpClient(bad, signer)
+            }
+        }
+    }
+
+    @Test
+    fun `corpo acima de 8 KiB e entradas invalidas falham antes da rede`() {
+        val tooBigBody = "\u0001".repeat(ElionHttpClient.MAX_MESSAGE_LENGTH)
+        val oversized = client.chat(deviceId, requestId, tooBigBody)
+        assertTrue(oversized is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.PAYLOAD_TOO_LARGE, (oversized as ElionOutcome.Failure).kind)
+        assertEquals("Mensagem muito grande.", (oversized as ElionOutcome.Failure).message)
+        assertTrue(requests.isEmpty())
+
+        val longMessage = "a".repeat(ElionHttpClient.MAX_MESSAGE_LENGTH + 1)
+        val invalidMessage = client.chat(deviceId, requestId, longMessage)
+        assertTrue(invalidMessage is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_REQUEST, (invalidMessage as ElionOutcome.Failure).kind)
+
+        val emptyMessage = client.chat(deviceId, requestId, "")
+        assertTrue(emptyMessage is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_REQUEST, (emptyMessage as ElionOutcome.Failure).kind)
+
+        val badRequestId = client.chat(deviceId, marker, "ok")
+        assertTrue(badRequestId is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_REQUEST, (badRequestId as ElionOutcome.Failure).kind)
+
+        val badDeviceId = client.chat("11111111-1111-4111-8111-11111111111G", requestId, "ok")
+        assertTrue(badDeviceId is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_REQUEST, (badDeviceId as ElionOutcome.Failure).kind)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun `armazenamento guarda somente device id e limpa ao desvincular`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertEquals(null, store.load())
+
+        store.save(deviceId)
+        assertEquals(deviceId, store.load())
+        assertEquals(1, preferences.values.size)
+        assertEquals(deviceId, preferences.values.values.first())
+
+        store.clear()
+        assertEquals(null, store.load())
+        assertTrue(preferences.values.isEmpty())
+
+        assertThrows(IllegalArgumentException::class.java) { store.save(marker) }
+        preferences.values["device_id"] = marker
+        assertEquals(null, store.load())
+    }
+
+    private fun requestIdOf(body: ByteArray): String {
+        val text = String(body, Charsets.UTF_8)
+        val prefix = "{\"request_id\":\""
+        assertTrue(text.startsWith(prefix))
+        return text.substring(prefix.length, prefix.length + 36)
+    }
+
+    private data class Response(val status: Int, val body: String)
+
+    private data class RecordedRequest(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+        val body: ByteArray,
+    ) {
+        fun header(name: String): String? =
+            headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+    }
+
+    private class FakeSigner : ElionSigner {
+        private val keyPair = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+
+        override fun publicKeyUncompressedHex(): String {
+            val publicKey = keyPair.public as ECPublicKey
+            val x = fixed32(publicKey.w.affineX)
+            val y = fixed32(publicKey.w.affineY)
+            val bytes = ByteArray(65)
+            bytes[0] = 0x04
+            System.arraycopy(x, 0, bytes, 1, 32)
+            System.arraycopy(y, 0, bytes, 33, 32)
+            return ElionProtocol.hexLower(bytes)
+        }
+
+        override fun signDer(message: ByteArray): ByteArray {
+            val signer = Signature.getInstance("SHA256withECDSA")
+            signer.initSign(keyPair.private)
+            signer.update(message)
+            return signer.sign()
+        }
+
+        fun verify(message: ByteArray, signatureHex: String): Boolean {
+            val signatureBytes = hexToBytes(signatureHex) ?: return false
+            val verifier = Signature.getInstance("SHA256withECDSA")
+            verifier.initVerify(keyPair.public)
+            verifier.update(message)
+            return verifier.verify(signatureBytes)
+        }
+
+        private fun fixed32(value: BigInteger): ByteArray {
+            val bytes = value.toByteArray()
+            if (bytes.size == 32) return bytes
+            if (bytes.size > 32) return bytes.copyOfRange(bytes.size - 32, bytes.size)
+            val out = ByteArray(32)
+            System.arraycopy(bytes, 0, out, 32 - bytes.size, bytes.size)
+            return out
+        }
+
+        private fun hexToBytes(value: String): ByteArray? {
+            if (value.length % 2 != 0) return null
+            val out = ByteArray(value.length / 2)
+            for (index in out.indices) {
+                val high = Character.digit(value[index * 2], 16)
+                val low = Character.digit(value[index * 2 + 1], 16)
+                if (high < 0 || low < 0) return null
+                out[index] = ((high shl 4) or low).toByte()
+            }
+            return out
+        }
+    }
+
+    private class FakeSharedPreferences : SharedPreferences {
+        val values = mutableMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = HashMap(values)
+
+        override fun getString(key: String, defValue: String?): String? =
+            values[key] as? String ?: defValue
+
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
+            values[key] as? MutableSet<String> ?: defValues
+
+        override fun getInt(key: String, defValue: Int): Int = values[key] as? Int ?: defValue
+
+        override fun getLong(key: String, defValue: Long): Long = values[key] as? Long ?: defValue
+
+        override fun getFloat(key: String, defValue: Float): Float = values[key] as? Float ?: defValue
+
+        override fun getBoolean(key: String, defValue: Boolean): Boolean =
+            values[key] as? Boolean ?: defValue
+
+        override fun contains(key: String): Boolean = values.containsKey(key)
+
+        override fun edit(): SharedPreferences.Editor = FakeEditor(this)
+
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+    }
+
+    private class FakeEditor(private val preferences: FakeSharedPreferences) : SharedPreferences.Editor {
+        override fun putString(key: String, value: String?): SharedPreferences.Editor {
+            preferences.values[key] = value
+            return this
+        }
+
+        override fun putStringSet(
+            key: String,
+            values: MutableSet<String>?,
+        ): SharedPreferences.Editor {
+            preferences.values[key] = values
+            return this
+        }
+
+        override fun putInt(key: String, value: Int): SharedPreferences.Editor {
+            preferences.values[key] = value
+            return this
+        }
+
+        override fun putLong(key: String, value: Long): SharedPreferences.Editor {
+            preferences.values[key] = value
+            return this
+        }
+
+        override fun putFloat(key: String, value: Float): SharedPreferences.Editor {
+            preferences.values[key] = value
+            return this
+        }
+
+        override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor {
+            preferences.values[key] = value
+            return this
+        }
+
+        override fun remove(key: String): SharedPreferences.Editor {
+            preferences.values.remove(key)
+            return this
+        }
+
+        override fun clear(): SharedPreferences.Editor {
+            preferences.values.clear()
+            return this
+        }
+
+        override fun commit(): Boolean = true
+
+        override fun apply() = Unit
+    }
+}
