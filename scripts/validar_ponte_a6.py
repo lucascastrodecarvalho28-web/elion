@@ -46,8 +46,52 @@ def valid_nonce(value):
     return isinstance(value, str) and NONCE_PATTERN.fullmatch(value) is not None
 
 
+def der_length(data, pos):
+    if pos >= len(data):
+        return None, pos
+    first = data[pos]
+    if first < 0x80:
+        return first, pos + 1
+    if first == 0x80:
+        return None, pos
+    count = first & 0x7F
+    if count == 0 or count > 2 or pos + 1 + count > len(data):
+        return None, pos
+    length_bytes = data[pos + 1 : pos + 1 + count]
+    if length_bytes[0] == 0:
+        return None, pos
+    length = int.from_bytes(length_bytes, "big")
+    if length < 0x80:
+        return None, pos
+    return length, pos + 1 + count
+
+
+def valid_der_signature(data):
+    if not isinstance(data, bytes) or not 8 <= len(data) <= 72 or data[0] != 0x30:
+        return False
+    sequence_length, pos = der_length(data, 1)
+    if sequence_length is None or pos + sequence_length != len(data):
+        return False
+    end = pos + sequence_length
+    for _ in range(2):
+        if pos >= end or data[pos] != 0x02:
+            return False
+        integer_length, pos = der_length(data, pos + 1)
+        if integer_length is None or integer_length < 1 or pos + integer_length > end:
+            return False
+        integer = data[pos : pos + integer_length]
+        if integer[0] & 0x80:
+            return False
+        if integer_length > 1 and integer[0] == 0 and not (integer[1] & 0x80):
+            return False
+        pos += integer_length
+    return pos == end
+
+
 def valid_signature(value):
-    return isinstance(value, str) and len(value) == 128 and HEX_PATTERN.fullmatch(value) is not None
+    if not isinstance(value, str) or not value or len(value) > 144 or HEX_PATTERN.fullmatch(value) is None:
+        return False
+    return valid_der_signature(bytes.fromhex(value))
 
 
 def signed_message(device_id, nonce_hex, purpose, method, path, body):

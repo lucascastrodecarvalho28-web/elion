@@ -368,3 +368,39 @@ def test_excecao_inesperada_nao_reproduz_conteudo(monkeypatch, capsys):
     assert exit_code != 0
     assert MARKER not in output
     assert "erro inesperado" in captured.err
+
+
+def test_assinaturas_der_validas_de_comprimentos_variados_sao_aceitas():
+    script = load_script()
+    key = ec.generate_private_key(ec.SECP256R1())
+    lengths = {}
+    for index in range(400):
+        signature = key.sign(
+            f"elion-v1:{index}".encode("utf-8"), ec.ECDSA(hashes.SHA256())
+        ).hex()
+        assert script.valid_signature(signature), f"assinatura DER rejeitada no índice {index}"
+        lengths.setdefault(len(signature) // 2, signature)
+    assert len(lengths) >= 2, f"esperados comprimentos variados, obtidos: {sorted(lengths)}"
+    assert set(lengths).issubset(set(range(8, 73)))
+
+
+def test_assinaturas_invalidas_sao_rejeitadas_sem_reproduzir_conteudo():
+    script = load_script()
+    valid = ec.generate_private_key(ec.SECP256R1()).sign(
+        b"elion-v1", ec.ECDSA(hashes.SHA256())
+    ).hex()
+    invalid_values = [
+        MARKER,
+        f"30{MARKER}",
+        valid[:-2],
+        valid + "00",
+        "02" * 8,
+        "30" + "00" * 6,
+        False,
+        None,
+        123,
+        [MARKER],
+        {"signature": MARKER},
+    ]
+    for value in invalid_values:
+        assert not script.valid_signature(value)
