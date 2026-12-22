@@ -57,8 +57,12 @@ class ElionProtocolTest {
 
     @Test
     fun `device id e nonce validam formato estrito`() {
+        val hexDeviceId = "abcdef01-2345-4678-9abc-def012345678"
+        val upperHexDeviceId = "ABCDEF01-2345-4678-9ABC-DEF012345678"
         assertTrue(ElionProtocol.isValidDeviceId(deviceId))
-        assertFalse(ElionProtocol.isValidDeviceId(deviceId.uppercase()))
+        assertTrue(ElionProtocol.isValidDeviceId(hexDeviceId))
+        assertFalse(ElionProtocol.isValidDeviceId(upperHexDeviceId))
+        assertFalse(ElionProtocol.isValidDeviceId(upperHexDeviceId.lowercase().replace('a', 'A')))
         assertFalse(ElionProtocol.isValidDeviceId("$deviceId "))
         assertFalse(ElionProtocol.isValidDeviceId(marker))
         assertFalse(ElionProtocol.isValidDeviceId(null))
@@ -133,13 +137,19 @@ class ElionProtocolTest {
     @Test
     fun `respostas malformadas falham com mensagem generica sem o marcador`() {
         val invalidChallengeBodies = listOf(
-            "{\"device_id\":\"$deviceId\",\"challenge\":\"$marker\"}",
-            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\\n\"}",
-            "{\"device_id\":\"$marker\",\"challenge\":\"$nonce\"}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$marker\",\"expires_in\":60}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\\n\",\"expires_in\":60}",
+            "{\"device_id\":\"$marker\",\"challenge\":\"$nonce\",\"expires_in\":60}",
             "{\"device_id\":$marker}",
-            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"extra\":1",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":60,\"extra\":1}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\"}",
             "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":0}",
-            "{\"device_id\":\"$deviceId\",\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\"}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":-1}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":\"60\"}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":true}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":60.5}",
+            "{\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":60}x",
+            "{\"device_id\":\"$deviceId\",\"device_id\":\"$deviceId\",\"challenge\":\"$nonce\",\"expires_in\":60}",
             marker,
         )
         for (body in invalidChallengeBodies) {
@@ -150,15 +160,31 @@ class ElionProtocolTest {
             assertFalse(failure.message.contains(marker))
         }
 
-        val invalidPair = ElionProtocol.validatePairResponse(
-            201,
+        val invalidPairBodies = listOf(
             "{\"paired\":false,\"device_id\":\"$deviceId\"}",
+            "{\"paired\":true,\"device_id\":\"$deviceId\",\"extra\":1}",
+            "{\"paired\":true,\"device_id\":\"$marker\"}",
+            "{\"paired\":\"true\",\"device_id\":\"$deviceId\"}",
         )
-        assertTrue(invalidPair is ElionOutcome.Failure)
+        for (body in invalidPairBodies) {
+            val invalidPair = ElionProtocol.validatePairResponse(201, body)
+            assertTrue("corpo deveria falhar: $body", invalidPair is ElionOutcome.Failure)
+            assertFalse((invalidPair as ElionOutcome.Failure).message.contains(marker))
+        }
 
-        val invalidChat = ElionProtocol.validateChatResponse(200, "{\"response\":\"$marker")
-        assertTrue(invalidChat is ElionOutcome.Failure)
-        assertFalse((invalidChat as ElionOutcome.Failure).message.contains(marker))
+        val invalidChatBodies = listOf(
+            "{\"response\":\"$marker",
+            "{\"response\":\"ok\",\"extra\":1}",
+            "{\"response\":\"ok\",\"response\":\"ok\"}",
+            "{\"response\":\"   \"}",
+            "{\"response\":1}",
+        )
+        for (body in invalidChatBodies) {
+            val invalidChat = ElionProtocol.validateChatResponse(200, body)
+            assertTrue("corpo deveria falhar: $body", invalidChat is ElionOutcome.Failure)
+            assertEquals(ElionErrorKind.INVALID_RESPONSE, (invalidChat as ElionOutcome.Failure).kind)
+            assertFalse(invalidChat.message.contains(marker))
+        }
     }
 
     @Test

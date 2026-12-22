@@ -97,13 +97,16 @@ object ElionProtocol {
     fun validateChallengeResponse(status: Int, body: String): ElionOutcome<AuthChallenge> {
         if (status != 200) return elionFailure(errorForStatus(status))
         val values = parseFlatJsonObject(body) ?: return elionFailure(ElionErrorKind.INVALID_RESPONSE)
+        if (!hasOnlyKeys(values, setOf("device_id", "challenge", "expires_in"))) {
+            return elionFailure(ElionErrorKind.INVALID_RESPONSE)
+        }
         val deviceId = (values["device_id"] as? JsonValue.Str)?.value
         val nonce = (values["challenge"] as? JsonValue.Str)?.value
         val expiresIn = (values["expires_in"] as? JsonValue.Number)?.value
         if (!isValidDeviceId(deviceId) || !isValidNonce(nonce)) {
             return elionFailure(ElionErrorKind.INVALID_RESPONSE)
         }
-        if (expiresIn != null && expiresIn <= 0) {
+        if (expiresIn == null || expiresIn <= 0) {
             return elionFailure(ElionErrorKind.INVALID_RESPONSE)
         }
         return ElionOutcome.Success(
@@ -114,6 +117,9 @@ object ElionProtocol {
     fun validatePairResponse(status: Int, body: String): ElionOutcome<PairingSuccess> {
         if (status != 201) return elionFailure(errorForStatus(status))
         val values = parseFlatJsonObject(body) ?: return elionFailure(ElionErrorKind.INVALID_RESPONSE)
+        if (!hasOnlyKeys(values, setOf("paired", "device_id"))) {
+            return elionFailure(ElionErrorKind.INVALID_RESPONSE)
+        }
         val paired = (values["paired"] as? JsonValue.Bool)?.value
         val deviceId = (values["device_id"] as? JsonValue.Str)?.value
         if (paired != true || !isValidDeviceId(deviceId)) {
@@ -125,12 +131,18 @@ object ElionProtocol {
     fun validateChatResponse(status: Int, body: String): ElionOutcome<ChatReply> {
         if (status != 200) return elionFailure(errorForStatus(status))
         val values = parseFlatJsonObject(body) ?: return elionFailure(ElionErrorKind.INVALID_RESPONSE)
+        if (!hasOnlyKeys(values, setOf("response"))) {
+            return elionFailure(ElionErrorKind.INVALID_RESPONSE)
+        }
         val response = (values["response"] as? JsonValue.Str)?.value
         if (response == null || response.isBlank()) {
             return elionFailure(ElionErrorKind.INVALID_RESPONSE)
         }
         return ElionOutcome.Success(ChatReply(text = response))
     }
+
+    private fun hasOnlyKeys(values: Map<String, JsonValue>, allowed: Set<String>): Boolean =
+        values.keys.all { it in allowed }
 
     fun errorForStatus(status: Int): ElionErrorKind = when (status) {
         400, 422 -> ElionErrorKind.INVALID_REQUEST

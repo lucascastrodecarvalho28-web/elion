@@ -3,7 +3,7 @@ package com.elion.app.protocol
 data class AuthChallenge(
     val deviceId: String,
     val nonceHex: String,
-    val expiresInSeconds: Int?,
+    val expiresInSeconds: Int,
 )
 
 data class PairingSuccess(val deviceId: String)

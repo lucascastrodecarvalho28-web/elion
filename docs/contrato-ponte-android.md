@@ -10,6 +10,8 @@
 - Todas as rotas são `POST`, exceto `GET /health`.
 - Corpos e respostas usam JSON em UTF-8. O corpo assinado é sempre o conjunto de bytes exatamente enviado ou recebido; o cliente deve serializar uma única vez e reutilizar os mesmos bytes.
 - Erros do servidor retornam `{"detail":"..."}` com mensagem genérica e `Cache-Control: no-store`. O app não deve exibir nem registrar o `detail` cru; usa mensagens estáticas por categoria.
+- Limite de corpo: 8192 bytes (8 KiB) por requisição em `/auth/*` e `/chat`. Corpo maior é recusado com `413`.
+- O servidor não aceita campos extras, tipos errados, campos faltando, chaves duplicadas nem bytes extras depois do JSON. `expires_in` é obrigatório no desafio, inteiro positivo.
 
 ## 2. Identidade e sessão
 
@@ -73,11 +75,12 @@ Erros: `400`/`422` inválido, `401` aparelho desconhecido ou revogado, `429` lim
 - Corpo: `{"request_id":"<UUID>","message":"<texto>"}` sem campos extras. Mensagem não vazia e com até 4000 caracteres.
 - Cabeçalhos de prova com `purpose` assinado `authenticate`, método `POST`, caminho `/chat` e o hash dos bytes exatos do corpo.
 - Sucesso: `200 {"response":"<texto>"}`.
-- Erros: `400`/`422` corpo inválido, `401` prova ou aparelho recusado, `429` limite de 20 chats por minuto por proprietário, `502` falha de provedor ou ausência de modelo, `503` autenticação indisponível, `500` erro interno.
+- Erros: `400`/`422` corpo inválido, `401` prova ou aparelho recusado, `413` corpo maior que 8 KiB, `429` limite de 20 chats por minuto por proprietário, `502` falha de provedor ou ausência de modelo, `503` autenticação indisponível, `500` erro interno.
 
 ## 5. Idempotência
 
 - O cliente gera um `request_id` por mensagem e mantém o mesmo `request_id` e os mesmos bytes em caso de reenvio.
+- Cada tentativa, inclusive o reenvio idempotente, precisa de um novo desafio (`/auth/challenge`) e de uma nova assinatura. O desafio anterior é consumido e não pode ser reutilizado; o reenvio preserva o corpo exato e o mesmo `request_id` e assina o mesmo hash com o novo nonce.
 - Mesmo proprietário, mesmo `request_id` e mesmo corpo: replay retorna o resultado guardado (`200` com a mesma resposta ou `502`), sem executar outro turno.
 - Mesmo `request_id` com corpo diferente, requisição em andamento ou resultado desconhecido: `409`.
 - Resultados concluídos ficam guardados por 24 horas.
@@ -90,6 +93,7 @@ Erros: `400`/`422` inválido, `401` aparelho desconhecido ou revogado, `429` lim
 | 400, 422 | requisição inválida | Requisição inválida. |
 | 401 | não autorizado | Autenticação recusada. Pareie o aparelho novamente. |
 | 409 | conflito | Requisição em conflito. Tente novamente com outra mensagem. |
+| 413 | corpo grande | Mensagem muito grande. |
 | 429 | limite | Limite de tentativas atingido. Aguarde um pouco. |
 | 502 | provedor indisponível | Não foi possível obter resposta do servidor. |
 | 503 | serviço indisponível | Serviço indisponível. |
