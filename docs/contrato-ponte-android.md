@@ -11,7 +11,8 @@
 - Corpos e respostas usam JSON em UTF-8. O corpo assinado é sempre o conjunto de bytes exatamente enviado ou recebido; o cliente deve serializar uma única vez e reutilizar os mesmos bytes.
 - Erros do servidor retornam `{"detail":"..."}` com mensagem genérica e `Cache-Control: no-store`. O app não deve exibir nem registrar o `detail` cru; usa mensagens estáticas por categoria.
 - Limite de corpo: 8192 bytes (8 KiB) por requisição em `/auth/*` e `/chat`. Corpo maior é recusado com `413`.
-- O servidor não aceita campos extras, tipos errados, campos faltando, chaves duplicadas nem bytes extras depois do JSON. `expires_in` é obrigatório no desafio, inteiro positivo.
+- O servidor não aceita campos extras, tipos errados, campos faltando nem bytes extras depois do JSON. `expires_in` é obrigatório no desafio, inteiro positivo.
+- Chaves JSON duplicadas não são rejeitadas pelo servidor: ele aceita a última ocorrência. O parser do cliente é mais estrito e recusa duplicatas antes de usar a resposta.
 
 ## 2. Identidade e sessão
 

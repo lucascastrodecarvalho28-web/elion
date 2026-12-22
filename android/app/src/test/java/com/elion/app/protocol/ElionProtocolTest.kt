@@ -193,6 +193,7 @@ class ElionProtocolTest {
             400 to ElionErrorKind.INVALID_REQUEST,
             401 to ElionErrorKind.UNAUTHORIZED,
             409 to ElionErrorKind.CONFLICT,
+            413 to ElionErrorKind.PAYLOAD_TOO_LARGE,
             422 to ElionErrorKind.INVALID_REQUEST,
             429 to ElionErrorKind.RATE_LIMITED,
             502 to ElionErrorKind.PROVIDER_UNAVAILABLE,
@@ -207,6 +208,11 @@ class ElionProtocolTest {
             assertEquals(genericMessage(kind), failure.message)
             assertFalse(failure.message.contains(marker))
         }
+        val tooLarge = ElionProtocol.validateChatResponse(413, "{\"detail\":\"$marker\"}")
+        assertTrue(tooLarge is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.PAYLOAD_TOO_LARGE, (tooLarge as ElionOutcome.Failure).kind)
+        assertEquals("Mensagem muito grande.", tooLarge.message)
+        assertFalse(tooLarge.message.contains(marker))
     }
 
     @Test

@@ -18,6 +18,7 @@ enum class ElionErrorKind {
     RATE_LIMITED,
     PROVIDER_UNAVAILABLE,
     SERVICE_UNAVAILABLE,
+    PAYLOAD_TOO_LARGE,
     SERVER_ERROR,
 }
 
@@ -29,6 +30,7 @@ fun genericMessage(kind: ElionErrorKind): String = when (kind) {
     ElionErrorKind.RATE_LIMITED -> "Limite de tentativas atingido. Aguarde um pouco."
     ElionErrorKind.PROVIDER_UNAVAILABLE -> "Não foi possível obter resposta do servidor."
     ElionErrorKind.SERVICE_UNAVAILABLE -> "Serviço indisponível."
+    ElionErrorKind.PAYLOAD_TOO_LARGE -> "Mensagem muito grande."
     ElionErrorKind.SERVER_ERROR -> "Erro inesperado do servidor."
 }
 

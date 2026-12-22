@@ -149,6 +149,7 @@ object ElionProtocol {
         401 -> ElionErrorKind.UNAUTHORIZED
         409 -> ElionErrorKind.CONFLICT
         429 -> ElionErrorKind.RATE_LIMITED
+        413 -> ElionErrorKind.PAYLOAD_TOO_LARGE
         502 -> ElionErrorKind.PROVIDER_UNAVAILABLE
         503 -> ElionErrorKind.SERVICE_UNAVAILABLE
         in 500..599 -> ElionErrorKind.SERVER_ERROR
