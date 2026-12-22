@@ -2,18 +2,22 @@
 
 Uso: python scripts/validar_ponte_a6.py
 
-O codigo de pareamento e lido do terminal interativo (getpass), nunca por
-argumento. A chave privada do aparelho de teste fica apenas em memoria e nao
-e gravada nem impressa. A saida imprime apenas status HTTP e campos seguros
-(paired, device_id, response, detail). O script nunca imprime codigo,
-assinatura, nonce, chave nem cabecalho completo. O device_id e impresso para
-permitir a revogacao.
+O codigo de pareamento e lido do terminal interativo protegido (getpass), nunca
+por argumento e nunca sem protecao de eco. A chave privada do aparelho de teste
+fica apenas em memoria. A saida imprime apenas status HTTP e campos seguros e
+resumidos; nunca imprime codigo, assinatura, nonce, chave, cabecalho completo,
+nem response ou detail crus do servidor. Qualquer divergencia do esperado
+termina com codigo de erro.
 """
 
 import getpass
 import hashlib
 import json
+import os
+import subprocess
 import sys
+import warnings
+from pathlib import Path
 from urllib import error, request
 from uuid import uuid4
 
@@ -21,6 +25,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 BASE_URL = "http://127.0.0.1:8000"
+ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_CHAT = "Resposta simulada: Olá"
+EXPECTED_CONFLICT = "Requisição em conflito."
+
+
+class Failure(Exception):
+    pass
 
 
 def signed_message(device_id, nonce_hex, purpose, method, path, body):
@@ -47,6 +58,33 @@ def sign(key, message):
     return key.sign(message, ec.ECDSA(hashes.SHA256())).hex()
 
 
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def safe_text_summary(name, value):
+    if not isinstance(value, str):
+        return f"{name}_present={value is not None} {name}_type={type(value).__name__}"
+    return f"{name}_len={len(value)} {name}_sha256={digest(value)}"
+
+
+def safe_payload_summary(payload):
+    parts = []
+    if "paired" in payload:
+        parts.append(f"paired={payload.get('paired') is True}")
+    if "device_id" in payload:
+        device_id = payload.get("device_id")
+        parts.append(f"device_id_present={isinstance(device_id, str) and bool(device_id)}")
+    if "challenge" in payload:
+        challenge = payload.get("challenge")
+        parts.append(f"challenge_present={isinstance(challenge, str) and bool(challenge)}")
+    if "response" in payload:
+        parts.append(safe_text_summary("response", payload.get("response")))
+    if "detail" in payload:
+        parts.append(safe_text_summary("detail", payload.get("detail")))
+    return " ".join(parts) if parts else "sem_campos"
+
+
 def post(path, body, headers=None):
     req = request.Request(
         BASE_URL + path,
@@ -65,29 +103,42 @@ def post(path, body, headers=None):
         payload = json.loads(raw.decode("utf-8")) if raw else {}
     except (UnicodeDecodeError, ValueError):
         payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
     return status, payload
+
+
+def expect(condition, message):
+    if not condition:
+        raise Failure(message)
 
 
 def health():
     try:
         with request.urlopen(BASE_URL + "/health", timeout=5) as response:
             payload = json.loads(response.read().decode("utf-8"))
-            print(f"health: status={response.status} status_field={payload.get('status')}")
-            return response.status
+            status = response.status
     except error.HTTPError as exc:
         print(f"health: status={exc.code}")
-        return exc.code
-    except error.URLError:
+        raise Failure("health retornou erro")
+    except (error.URLError, OSError, ValueError):
         print("health: sem resposta")
-        return 0
+        raise Failure("health sem resposta")
+    expect(status == 200, f"health status inesperado: {status}")
+    expect(isinstance(payload, dict) and payload.get("status") == "ok", "health status_field inesperado")
+    print(f"health: status={status} status_field=ok")
 
 
 def challenge(payload):
     data = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     status, result = post("/auth/challenge", data)
-    if status != 200:
-        raise SystemExit(f"challenge falhou: status={status} detail={result.get('detail')}")
-    return result["device_id"], result["challenge"]
+    print(f"challenge: status={status} {safe_payload_summary(result)}")
+    expect(status == 200, f"challenge status inesperado: {status}")
+    device_id = result.get("device_id")
+    nonce = result.get("challenge")
+    expect(isinstance(device_id, str) and bool(device_id), "challenge sem device_id")
+    expect(isinstance(nonce, str) and bool(nonce), "challenge sem challenge")
+    return device_id, nonce
 
 
 def pair(key, code):
@@ -102,10 +153,11 @@ def pair(key, code):
         "X-Elion-Public-Key": public,
     }
     status, result = post("/auth/pair", body, headers)
-    print(f"pareamento: status={status} paired={result.get('paired')} device_id={result.get('device_id')}")
-    if status != 201:
-        raise SystemExit(f"pareamento falhou: status={status}")
-    return result["device_id"]
+    print(f"pareamento: status={status} {safe_payload_summary(result)}")
+    expect(status == 201, f"pareamento status inesperado: {status}")
+    expect(result.get("paired") is True, "pareamento nao confirmou paired=True")
+    expect(result.get("device_id") == device_id, "pareamento retornou device_id divergente")
+    return device_id
 
 
 def authenticated_headers(key, device_id, path, body):
@@ -126,20 +178,47 @@ def chat_body(message, request_id):
     ).encode("utf-8")
 
 
-def post_chat(key, device_id, body, headers=None):
-    if headers is None:
-        headers = authenticated_headers(key, device_id, "/chat", body)
+def post_chat(body, headers):
     return post("/chat", body, headers)
 
 
-def main():
-    if health() != 200:
-        return 1
+def revoke(device_id):
+    owner = os.getenv("ELION_PAIRING_OWNER_ID")
+    expect(isinstance(owner, str) and bool(owner.strip()), "ELION_PAIRING_OWNER_ID ausente")
+    env = os.environ.copy()
+    pythonpath = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(ROOT / "src") + (os.pathsep + pythonpath if pythonpath else "")
+    completed = subprocess.run(
+        [sys.executable, str(ROOT / "main_pairing.py"), "revoke", device_id],
+        cwd=os.getcwd(),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    print(f"revogacao: revoke_exit={completed.returncode}")
+    expect(completed.returncode == 0, f"revogacao falhou: exit={completed.returncode}")
 
-    code = getpass.getpass("Codigo de pareamento: ").strip()
-    if not code:
-        print("codigo vazio", file=sys.stderr)
-        return 2
+
+def read_code():
+    if not sys.stdin.isatty():
+        print("erro: terminal protegido indisponivel", file=sys.stderr)
+        raise Failure("terminal sem protecao de eco")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            code = getpass.getpass("Codigo de pareamento: ").strip()
+    except (getpass.GetPassWarning, EOFError, KeyboardInterrupt):
+        print("erro: terminal sem protecao de eco", file=sys.stderr)
+        raise Failure("terminal sem protecao de eco")
+    return code
+
+
+def run():
+    health()
+
+    code = read_code()
+    expect(bool(code), "codigo vazio")
 
     key = ec.generate_private_key(ec.SECP256R1())
     device_id = pair(key, code)
@@ -147,22 +226,67 @@ def main():
     request_id = str(uuid4())
     body = chat_body("Olá", request_id)
     first_headers = authenticated_headers(key, device_id, "/chat", body)
-    first_status, first = post_chat(key, device_id, body, headers=first_headers)
-    print(f"chat: status={first_status} response={first.get('response')} detail={first.get('detail')}")
+    first_status, first = post_chat(body, first_headers)
+    first_response = first.get("response")
+    print(f"chat: status={first_status} {safe_payload_summary(first)}")
+    expect(first_status == 200, f"chat status inesperado: {first_status}")
+    expect(isinstance(first_response, str) and bool(first_response), "chat sem resposta")
+    expect(first_response == EXPECTED_CHAT, "chat com resposta divergente do provedor simulado")
 
-    replay_status, replay = post_chat(key, device_id, body)
+    replay_status, replay = post_chat(body, authenticated_headers(key, device_id, "/chat", body))
+    replay_response = replay.get("response")
+    same_response = replay_response == first_response
     print(
-        f"reenvio idempotente: status={replay_status} response={replay.get('response')} "
-        f"detail={replay.get('detail')}"
+        f"reenvio idempotente: status={replay_status} {safe_payload_summary(replay)} "
+        f"same_response={same_response}"
     )
+    expect(replay_status == 200, f"reenvio idempotente status inesperado: {replay_status}")
+    expect(same_response, "reenvio idempotente retornou resposta diferente")
 
     conflict_body = chat_body("Outra", request_id)
-    conflict_status, conflict = post_chat(key, device_id, conflict_body)
-    print(f"corpo diferente: status={conflict_status} detail={conflict.get('detail')}")
+    conflict_headers = authenticated_headers(key, device_id, "/chat", conflict_body)
+    conflict_status, conflict = post_chat(conflict_body, conflict_headers)
+    print(f"corpo diferente: status={conflict_status} {safe_payload_summary(conflict)}")
+    expect(conflict_status == 409, f"corpo diferente status inesperado: {conflict_status}")
+    expect(conflict.get("detail") == EXPECTED_CONFLICT, "corpo diferente detail divergente")
 
-    replay_challenge_status, _ = post_chat(key, device_id, body, headers=first_headers)
-    print(f"replay do desafio: status={replay_challenge_status}")
+    replay_challenge_status, replay_challenge = post_chat(body, first_headers)
+    print(
+        f"replay do desafio: status={replay_challenge_status} "
+        f"{safe_payload_summary(replay_challenge)}"
+    )
+    expect(replay_challenge_status == 401, f"replay do desafio status inesperado: {replay_challenge_status}")
 
+    pending_body = chat_body("Olá após revogar", str(uuid4()))
+    pending_headers = authenticated_headers(key, device_id, "/chat", pending_body)
+    revoke(device_id)
+
+    refused_chat_status, refused_chat = post_chat(pending_body, pending_headers)
+    print(f"recusa apos revogar: chat_status={refused_chat_status} {safe_payload_summary(refused_chat)}")
+    expect(refused_chat_status == 401, f"chat apos revogar status inesperado: {refused_chat_status}")
+
+    refused_challenge_status, refused_challenge = post(
+        "/auth/challenge",
+        json.dumps({"purpose": "authenticate", "device_id": device_id}, separators=(",", ":")).encode("utf-8"),
+    )
+    print(
+        f"recusa apos revogar: challenge_status={refused_challenge_status} "
+        f"{safe_payload_summary(refused_challenge)}"
+    )
+    expect(
+        refused_challenge_status == 401,
+        f"challenge apos revogar status inesperado: {refused_challenge_status}",
+    )
+
+    print("resultado: todos os passos esperados foram confirmados")
+
+
+def main():
+    try:
+        run()
+    except Failure as exc:
+        print(f"falha: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
