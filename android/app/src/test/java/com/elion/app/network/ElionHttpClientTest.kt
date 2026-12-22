@@ -139,6 +139,62 @@ class ElionHttpClientTest {
     }
 
     @Test
+    fun `pair rejeita device id diferente do desafio`() {
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> challengeResponse()
+                "/auth/pair" -> Response(
+                    201,
+                    "{\"paired\":true,\"device_id\":\"22222222-2222-4222-8222-222222222222\"}",
+                )
+                else -> Response(404, "{}")
+            }
+        }
+        val challengeOutcome = client.requestChallengeForPair()
+        assertTrue(challengeOutcome is ElionOutcome.Success)
+        val challenge = (challengeOutcome as ElionOutcome.Success).value
+
+        val pairOutcome = client.pair("AAAA-AAAA-AAAA-AAAA", challenge)
+        assertTrue(pairOutcome is ElionOutcome.Failure)
+        assertEquals(ElionErrorKind.INVALID_RESPONSE, (pairOutcome as ElionOutcome.Failure).kind)
+        assertEquals(2, requests.size)
+        assertEquals("/auth/pair", requests[1].path)
+    }
+
+    @Test
+    fun `cliente ignora proxy do sistema e conecta direto`() {
+        val hostKey = "http.proxyHost"
+        val portKey = "http.proxyPort"
+        val nonProxyKey = "http.nonProxyHosts"
+        val oldHost = System.getProperty(hostKey)
+        val oldPort = System.getProperty(portKey)
+        val oldNonProxy = System.getProperty(nonProxyKey)
+        try {
+            System.setProperty(hostKey, "127.0.0.1")
+            System.setProperty(portKey, "1")
+            System.clearProperty(nonProxyKey)
+            responder = { Response(200, "{\"status\":\"ok\"}") }
+            val outcome = client.health()
+            assertTrue(outcome is ElionOutcome.Success)
+            assertEquals(1, requests.size)
+            assertEquals("GET", requests[0].method)
+            assertEquals("/health", requests[0].path)
+        } finally {
+            restoreProperty(hostKey, oldHost)
+            restoreProperty(portKey, oldPort)
+            restoreProperty(nonProxyKey, oldNonProxy)
+        }
+    }
+
+    private fun restoreProperty(key: String, value: String?) {
+        if (value == null) {
+            System.clearProperty(key)
+        } else {
+            System.setProperty(key, value)
+        }
+    }
+
+    @Test
     fun `check pede desafio e assina POST auth check com corpo vazio`() {
         responder = { request ->
             when (request.path) {

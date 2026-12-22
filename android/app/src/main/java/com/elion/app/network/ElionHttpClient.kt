@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 
 /**
@@ -70,7 +71,14 @@ class ElionHttpClient(
             "X-Elion-Public-Key" to publicKey,
         )
         val response = execute("POST", "/auth/pair", headers, body) ?: return localFailure()
-        return ElionProtocol.validatePairResponse(response.status, response.body)
+        return when (val outcome = ElionProtocol.validatePairResponse(response.status, response.body)) {
+            is ElionOutcome.Success -> if (outcome.value.deviceId == challenge.deviceId) {
+                outcome
+            } else {
+                elionFailure(ElionErrorKind.INVALID_RESPONSE)
+            }
+            is ElionOutcome.Failure -> outcome
+        }
     }
 
     fun check(deviceId: String): ElionOutcome<Unit> {
@@ -193,7 +201,7 @@ class ElionHttpClient(
         var status = -1
         var responseBytes: ByteArray? = null
         try {
-            val conn = URL(baseUrl + path).openConnection() as HttpURLConnection
+            val conn = URL(baseUrl + path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             connection = conn
             conn.requestMethod = method
             conn.connectTimeout = CONNECT_TIMEOUT_MS
