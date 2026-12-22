@@ -19,11 +19,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.math.BigInteger
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
+import java.net.URI
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
@@ -162,36 +168,35 @@ class ElionHttpClientTest {
     }
 
     @Test
-    fun `cliente ignora proxy do sistema e conecta direto`() {
-        val hostKey = "http.proxyHost"
-        val portKey = "http.proxyPort"
-        val nonProxyKey = "http.nonProxyHosts"
-        val oldHost = System.getProperty(hostKey)
-        val oldPort = System.getProperty(portKey)
-        val oldNonProxy = System.getProperty(nonProxyKey)
+    fun `cliente ignora ProxySelector e conecta direto`() {
+        val previousSelector = ProxySelector.getDefault()
+        val selector = RecordingProxySelector()
         try {
-            System.setProperty(hostKey, "127.0.0.1")
-            System.setProperty(portKey, "1")
-            System.clearProperty(nonProxyKey)
+            ProxySelector.setDefault(selector)
             responder = { Response(200, "{\"status\":\"ok\"}") }
             val outcome = client.health()
             assertTrue(outcome is ElionOutcome.Success)
             assertEquals(1, requests.size)
             assertEquals("GET", requests[0].method)
             assertEquals("/health", requests[0].path)
+            assertTrue(
+                "ProxySelector não deve ser consultado com Proxy.NO_PROXY",
+                selector.requested.isEmpty(),
+            )
         } finally {
-            restoreProperty(hostKey, oldHost)
-            restoreProperty(portKey, oldPort)
-            restoreProperty(nonProxyKey, oldNonProxy)
+            ProxySelector.setDefault(previousSelector)
         }
     }
 
-    private fun restoreProperty(key: String, value: String?) {
-        if (value == null) {
-            System.clearProperty(key)
-        } else {
-            System.setProperty(key, value)
+    private class RecordingProxySelector : ProxySelector() {
+        val requested = mutableListOf<URI>()
+
+        override fun select(uri: URI?): MutableList<Proxy> {
+            if (uri != null) requested.add(uri)
+            return mutableListOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 1)))
         }
+
+        override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) = Unit
     }
 
     @Test
