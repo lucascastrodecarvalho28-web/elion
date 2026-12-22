@@ -10,8 +10,6 @@ import com.elion.app.protocol.ElionProtocol
 import com.elion.app.protocol.PairingSuccess
 import com.elion.app.protocol.genericMessage
 import com.elion.app.security.ElionSigner
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,8 +18,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.math.BigInteger
-import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
@@ -34,7 +36,7 @@ class ElionHttpClientTest {
     private val nonce2 = "fedcba9876543210".repeat(4)
     private val marker = "B3_MARKER_SECRETO"
 
-    private lateinit var server: HttpServer
+    private lateinit var server: MiniHttpServer
     private lateinit var baseUrl: String
     private lateinit var signer: FakeSigner
     private lateinit var client: ElionHttpClient
@@ -44,32 +46,19 @@ class ElionHttpClientTest {
     @Before
     fun setUp() {
         requests.clear()
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { exchange -> handle(exchange) }
+        server = MiniHttpServer { request ->
+            requests.add(request)
+            responder(request)
+        }
         server.start()
-        baseUrl = "http://127.0.0.1:${server.address.port}"
+        baseUrl = "http://127.0.0.1:${server.port}"
         signer = FakeSigner()
         client = ElionHttpClient(baseUrl, signer)
     }
 
     @After
     fun tearDown() {
-        server.stop(0)
-    }
-
-    private fun handle(exchange: HttpExchange) {
-        val body = exchange.requestBody.use { it.readBytes() }
-        val headers = exchange.requestHeaders.entries.associate { entry ->
-            entry.key to (entry.value.firstOrNull() ?: "")
-        }
-        val request = RecordedRequest(exchange.requestMethod, exchange.requestURI.path, headers, body)
-        requests.add(request)
-        val response = responder(request)
-        val bytes = response.body.toByteArray(Charsets.UTF_8)
-        exchange.responseHeaders.add("Content-Type", "application/json")
-        exchange.responseHeaders.add("Cache-Control", "no-store")
-        exchange.sendResponseHeaders(response.status, bytes.size.toLong())
-        exchange.responseBody.use { it.write(bytes) }
+        server.stop()
     }
 
     private fun challengeResponse(device: String = deviceId, challenge: String = nonce) =
@@ -396,6 +385,128 @@ class ElionHttpClientTest {
     }
 
     private data class Response(val status: Int, val body: String)
+
+    private class MiniHttpServer(
+        private val handler: (RecordedRequest) -> Response,
+    ) {
+        private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        private val thread = Thread { runLoop() }.apply { isDaemon = true }
+        @Volatile
+        private var running = true
+
+        val port: Int get() = serverSocket.localPort
+
+        fun start() {
+            thread.start()
+        }
+
+        fun stop() {
+            running = false
+            try {
+                serverSocket.close()
+            } catch (_: Exception) {
+                Unit
+            }
+            try {
+                thread.join(2_000)
+            } catch (_: InterruptedException) {
+                Unit
+            }
+        }
+
+        private fun runLoop() {
+            while (running) {
+                val socket = try {
+                    serverSocket.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    socket.use { handle(it) }
+                } catch (_: Exception) {
+                    Unit
+                }
+            }
+        }
+
+        private fun handle(socket: Socket) {
+            socket.soTimeout = 5_000
+            val input = socket.getInputStream()
+            val requestLine = readLine(input) ?: return
+            val parts = requestLine.split(" ", limit = 3)
+            if (parts.size < 2) return
+            val method = parts[0]
+            val path = parts[1].substringBefore('?')
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = readLine(input) ?: break
+                if (line.isEmpty()) break
+                val separator = line.indexOf(':')
+                if (separator > 0) {
+                    headers[line.substring(0, separator).trim()] = line.substring(separator + 1).trim()
+                }
+            }
+            val contentLength = headers.entries
+                .firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
+                ?.value
+                ?.toIntOrNull()
+                ?: 0
+            val bodyBuffer = ByteArray(contentLength)
+            var read = 0
+            while (read < contentLength) {
+                val count = input.read(bodyBuffer, read, contentLength - read)
+                if (count < 0) break
+                read += count
+            }
+            val body = if (read == contentLength) bodyBuffer else bodyBuffer.copyOf(read)
+            val response = handler(RecordedRequest(method, path, headers, body))
+            val bytes = response.body.toByteArray(Charsets.UTF_8)
+            val reason = when (response.status) {
+                200 -> "OK"
+                201 -> "Created"
+                401 -> "Unauthorized"
+                404 -> "Not Found"
+                413 -> "Payload Too Large"
+                500 -> "Internal Server Error"
+                502 -> "Bad Gateway"
+                503 -> "Service Unavailable"
+                else -> "Status"
+            }
+            val head = "HTTP/1.1 ${response.status} $reason\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Cache-Control: no-store\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            val output = socket.getOutputStream()
+            output.write(head.toByteArray(Charsets.US_ASCII))
+            output.write(bytes)
+            output.flush()
+        }
+
+        private fun readLine(input: InputStream): String? {
+            val bytes = ByteArrayOutputStream()
+            while (true) {
+                val value = input.read()
+                if (value < 0) {
+                    return if (bytes.size() == 0) {
+                        null
+                    } else {
+                        String(bytes.toByteArray(), Charsets.ISO_8859_1)
+                    }
+                }
+                if (value == '\n'.code) {
+                    val line = bytes.toByteArray()
+                    val length = if (line.isNotEmpty() && line.last() == '\r'.code.toByte()) {
+                        line.size - 1
+                    } else {
+                        line.size
+                    }
+                    return String(line, 0, length, Charsets.ISO_8859_1)
+                }
+                bytes.write(value)
+            }
+        }
+    }
 
     private data class RecordedRequest(
         val method: String,
