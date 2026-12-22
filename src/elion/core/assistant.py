@@ -15,7 +15,7 @@ from elion.core.conversation.manager import SessionManager
 from elion.core.conversation.config import create_conversation_storage
 from elion.core.conversation.models import ConversationMessage
 from elion.core.context.assembly import ContextAssembly
-from elion.core.recovery.executor import RecoveryExecutor
+from elion.core.recovery.executor import DeadlineCoordinator, RecoveryExecutor
 
 from elion.core.errors import (
     ProviderError,
@@ -203,10 +203,11 @@ class ElionAssistant:
 
                 if self.model_router is not None:
                     result = self._call_provider_with_timeout(
-                        lambda deadline: self.recovery_executor.execute(
+                        lambda deadline, coordinator: self.recovery_executor.execute(
                             candidates,
                             conversation,
                             deadline=deadline,
+                            coordinator=coordinator,
                         )
                     )
 
@@ -223,7 +224,7 @@ class ElionAssistant:
                     usage = result.usage
                 else:
                     attempt = self._call_provider_with_timeout(
-                        lambda _deadline: selected_provider.generate_conversation_result(
+                        lambda _deadline, _coordinator: selected_provider.generate_conversation_result(
                             conversation
                         )
                     )
@@ -325,11 +326,12 @@ class ElionAssistant:
     def _call_provider_with_timeout(self, call):
         """Limita o turno ao prazo total; resultado atrasado é descartado."""
         deadline = monotonic() + self.provider_timeout_seconds
+        coordinator = DeadlineCoordinator()
         future = Future()
 
         def run():
             try:
-                future.set_result(call(deadline))
+                future.set_result(call(deadline, coordinator))
             except BaseException as error:
                 future.set_exception(error)
 
@@ -343,6 +345,7 @@ class ElionAssistant:
         try:
             return future.result(timeout=max(0.0, deadline - monotonic()))
         except TimeoutError:
+            coordinator.expire()
             raise ProviderTimeoutError(
                 "Tempo limite excedido ao consultar o provedor de IA."
             ) from None

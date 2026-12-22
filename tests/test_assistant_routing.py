@@ -769,3 +769,111 @@ def test_timeout_ignora_sucesso_tardio_no_circuit_breaker():
     finally:
         release.set()
         join_provider_workers()
+
+
+def test_timeout_em_half_open_libera_sondagem_e_ignora_resultado_tardio(monkeypatch):
+    import threading
+    from elion.core.errors import ProviderConnectionError
+    from elion.core.recovery.circuit_breaker import CircuitBreaker, CircuitState
+    from elion.core.recovery.executor import RecoveryExecutor
+    from elion.core.recovery.policy import RecoveryPolicy
+
+    clock = [100.0]
+    monkeypatch.setattr(
+        "elion.core.recovery.circuit_breaker.monotonic",
+        lambda: clock[0],
+    )
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout=30)
+    breaker.record_failure()
+    clock[0] += 30
+
+    entered = Event()
+    release = Event()
+    finished = Event()
+
+    class LateFailingProvider(BaseAIProvider):
+        provider_name = "shared-half-open"
+        model_name = "modelo"
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            entered.set()
+            assert release.wait(timeout=5)
+            finished.set()
+            raise ProviderConnectionError("Falha atrasada")
+
+    class RecoveryProvider(BaseAIProvider):
+        provider_name = "shared-half-open"
+        model_name = "modelo"
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate_response(self, message):
+            return "não usado"
+
+        def generate_conversation_result(self, messages):
+            self.calls += 1
+            return ProviderResult("Resposta recuperada")
+
+    late_provider = LateFailingProvider()
+    recovery_provider = RecoveryProvider()
+    candidates = [(late_provider,)]
+
+    class DynamicRouter:
+        def select_candidates_for_task_adaptive(self, profile):
+            return candidates[0]
+
+    executor = RecoveryExecutor(
+        policy=RecoveryPolicy(max_retries=1),
+        circuit_breakers={late_provider.provider_id: breaker},
+    )
+    assistant = ElionAssistant(
+        model_router=DynamicRouter(),
+        recovery_executor=executor,
+        provider_timeout_seconds=0.01,
+    )
+
+    def join_provider_workers():
+        for worker in list(threading.enumerate()):
+            if worker.name == "elion-provider-call":
+                worker.join(timeout=5)
+                assert not worker.is_alive()
+
+    try:
+        timed_out = assistant.process_message_result("Sondagem que expira")
+
+        assert entered.is_set()
+        assert timed_out.response == "O provedor de IA demorou demais para responder."
+        assert late_provider.calls == 1
+        assert breaker.state is CircuitState.OPEN
+        assert breaker.failure_count == 1
+        assert breaker.acquire_request() is None
+
+        clock[0] += 30
+        candidates[0] = (recovery_provider,)
+        recovered = assistant.process_message_result("Nova recuperação")
+
+        assert recovered.response == "Resposta recuperada"
+        assert recovered.execution_metadata.status == "success"
+        assert recovery_provider.calls == 1
+        assert breaker.state is CircuitState.CLOSED
+        assert breaker.failure_count == 0
+
+        release.set()
+        assert finished.wait(timeout=5)
+        join_provider_workers()
+
+        assert late_provider.calls == 1
+        assert recovery_provider.calls == 1
+        assert breaker.state is CircuitState.CLOSED
+        assert breaker.failure_count == 0
+    finally:
+        release.set()
+        join_provider_workers()
