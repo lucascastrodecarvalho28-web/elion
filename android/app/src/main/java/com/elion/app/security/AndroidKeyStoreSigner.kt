@@ -50,7 +50,7 @@ class AndroidKeyStoreSigner : ElionSigner {
             KeyProperties.PURPOSE_SIGN,
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec(CURVE))
-            .setDigestAlgorithms(arrayOf(KeyProperties.DIGEST_SHA256))
+            .setDigests(KeyProperties.DIGEST_SHA256)
             .setUserAuthenticationRequired(false)
             .build()
         generator.initialize(spec)
