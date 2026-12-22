@@ -1,9 +1,9 @@
 # Estado Atual do ELION
 
 **Versão:** 0.10
-**Atualização em 21/12/2026**
+**Atualização em 22/12/2026**
 
-**Status.** A ponte do app Android concluiu a A.4 (até a A.4.4) em `44fb3b4` e a A.5.1 na `main` em `b36e094`. A seção 2.8 registra o fechamento e a seção 8 apresenta a fila.
+**Status.** A ponte do app Android concluiu a A.4 (até a A.4.4) em `44fb3b4`, a A.5.1 na `main` em `b36e094` e a A.5.2 pelo PR #48 na `main` em `d0017ee`. A A.5 (idempotência e timeout) está completa. A seção 2.8 registra o fechamento e a seção 8 apresenta a fila.
 
 **Histórico de 19/12/2026**
 
@@ -176,6 +176,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
+- Suíte completa sem banco após a A.5.2, na `main` em `d0017ee`, com 1.197 aprovados, 27 ignorados e 0 falhas em 22/12/2026.
 - Suíte completa sem banco após a A.5.1, na `main` em `b36e094`, com 1.172 aprovados, 27 ignorados e 0 falhas em 21/12/2026.
 - Suíte completa sem banco após a A.4.4, na `main` em `44fb3b4`, com 1.158 aprovados, 27 ignorados e 0 falhas em 21/12/2026.
 - Suíte completa sem banco após a A.4.3, na `main` em `9e68156`, com 1.151 aprovados, 27 ignorados e 0 falhas em 21/12/2026.
@@ -255,6 +256,8 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - **A.4.4 (PR #44, `44fb3b4`).** Validação determinística de concorrência entre Telegram e API no mesmo processo (`tests/test_interface_concurrency.py`), sem alterações em código de produção.
 - **A.4 completa.** Montagem conjunta, chat autenticado, proteção de erros e concorrência entre interfaces validados.
 - **A.5.1 (PR #46, `b36e094`).** Idempotência do `POST /chat`: `request_id` obrigatório no corpo assinado, replay sem reexecutar o turno, `409` em andamento ou corpo diferente, `502` em cache, TTL de 24h e estado `unknown` para resultado desconhecido sem duplicação de histórico.
+- **A.5.2 (PR #48, `d0017ee`).** Timeout do provedor: prazo total de 30 segundos por turno, variável `ELION_PROVIDER_TIMEOUT_SECONDS`, timeout vira `502` genérico em cache, sem retry ou fallback após o prazo. O prazo total cobre retry e fallback dentro do `hold_turn` antes de persistir histórico; um resultado atrasado é descartado sem gravar histórico e sem alterar o circuit breaker.
+- **A.5 completa.** Idempotência e timeout validados na ponte do app Android.
 
 **Ressalva da auditoria da A.3.2 para as rotas HTTP.** Para verificar a assinatura, o servidor deve obter o método HTTP, o caminho e o corpo diretamente da requisição que efetivamente processa.
 
@@ -352,7 +355,9 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 
 ## 7. Qualidade e validação
 
-**Última execução completa.** A suíte sem banco registrou 1.172 aprovados, 27 ignorados e 0 falhas em 21/12/2026, na `main` em `b36e094`. Teste ignorado nunca conta como aprovado.
+**Última execução completa.** A suíte sem banco registrou 1.197 aprovados, 27 ignorados e 0 falhas em 22/12/2026, na `main` em `d0017ee`. Teste ignorado nunca conta como aprovado.
+
+**Execução anterior (21/12/2026, pós-A.5.1).** A suíte sem banco registrou 1.172 aprovados, 27 ignorados e 0 falhas em 21/12/2026, na `main` em `b36e094`. Teste ignorado nunca conta como aprovado.
 
 **Execução anterior (21/12/2026, pós-A.4.4).** A suíte sem banco registrou 1.158 aprovados, 27 ignorados e 0 falhas em 21/12/2026, na `main` em `44fb3b4`. Teste ignorado nunca conta como aprovado.
 
@@ -444,9 +449,14 @@ Os testes automatizados não substituem validações de serviços externos, audi
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
 
-**Fila em 21/12/2026**
+**Fila em 22/12/2026**
 
-- A.5.1 concluída no PR #46 (`b36e094`). A.5.2, timeout do provedor, é a próxima.
+- A.5 concluída: A.5.1 (PR #46, `b36e094`) e A.5.2 (PR #48, `d0017ee`).
+- Validação operacional da ponte com aparelho real é a próxima.
+
+**Histórico da fila em 21/12/2026**
+
+- A.5.1 concluída no PR #46 (`b36e094`). A.5.2, timeout do provedor, era a próxima.
 
 **Histórico da fila em 20/12/2026**
 
