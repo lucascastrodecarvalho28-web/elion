@@ -12,6 +12,8 @@ contém apenas campos seguros, nunca o código de pareamento.
 """
 
 import hashlib
+import http.server
+import importlib.util
 import json
 import os
 import shutil
@@ -19,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -32,11 +35,19 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 BASE_URL = os.getenv("ELION_A6_SERVER_URL")
 ROOT = Path(__file__).resolve().parents[1]
-
-pytestmark = pytest.mark.skipif(
+SCRIPT_PATH = ROOT / "scripts" / "validar_ponte_a6.py"
+MARKER = "A6_MARKER_NONCE"
+requires_server = pytest.mark.skipif(
     not BASE_URL,
     reason="ELION_A6_SERVER_URL não configurada.",
 )
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("validar_ponte_a6", SCRIPT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def post(path, body, headers=None):
@@ -66,12 +77,14 @@ def signed_message(device_id, nonce_hex, purpose, method, path, body):
     return json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+@requires_server
 def test_health_local():
     with urllib.request.urlopen(BASE_URL + "/health", timeout=5) as response:
         assert response.status == 200
         assert json.loads(response.read().decode("utf-8")) == {"status": "ok"}
 
 
+@requires_server
 def test_pareamento_recusa_sem_codigo_valido():
     key = ec.generate_private_key(ec.SECP256R1())
     public = key.public_key().public_bytes(
@@ -123,6 +136,7 @@ def wait_health(url, timeout=20.0):
     return False
 
 
+@requires_server
 def test_ciclo_de_vida_sanitizado_revogacao_recusa_porta_e_bancos():
     parsed = urlparse(BASE_URL)
     if (parsed.hostname, parsed.port) != ("127.0.0.1", 8000):
@@ -268,3 +282,89 @@ def test_ciclo_de_vida_sanitizado_revogacao_recusa_porta_e_bancos():
                 server.wait(timeout=10)
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class _MalformedChallengeHandler(http.server.BaseHTTPRequestHandler):
+    challenge_value = None
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.reply(200, {"status": "ok"})
+        else:
+            self.reply(404, {"detail": "nao encontrado"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(length)
+        if self.path == "/auth/challenge":
+            self.reply(
+                200,
+                {
+                    "device_id": "11111111-1111-4111-8111-111111111111",
+                    "challenge": self.__class__.challenge_value,
+                },
+            )
+        else:
+            self.reply(404, {"detail": "nao encontrado"})
+
+
+@pytest.mark.parametrize(
+    "challenge_value",
+    [
+        MARKER,
+        f"{MARKER}\n",
+        {"nonce": MARKER},
+        "A" * 48 + MARKER,
+    ],
+)
+def test_desafio_malformado_nao_reproduz_marcador(challenge_value, monkeypatch, capsys):
+    class Handler(_MalformedChallengeHandler):
+        pass
+
+    Handler.challenge_value = challenge_value
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        script = load_script()
+        monkeypatch.setattr(script, "BASE_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setattr(script, "read_code", lambda: "AAAA-AAAA-AAAA-AAAA")
+        exit_code = script.main()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert exit_code != 0
+    assert MARKER not in output
+    assert "falha:" in captured.err
+
+
+def test_excecao_inesperada_nao_reproduz_conteudo(monkeypatch, capsys):
+    script = load_script()
+    monkeypatch.setattr(script, "health", lambda: None)
+    monkeypatch.setattr(script, "read_code", lambda: "AAAA-AAAA-AAAA-AAAA")
+
+    def explode(*args, **kwargs):
+        raise ValueError(MARKER)
+
+    monkeypatch.setattr(script, "pair", explode)
+    exit_code = script.main()
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert exit_code != 0
+    assert MARKER not in output
+    assert "erro inesperado" in captured.err

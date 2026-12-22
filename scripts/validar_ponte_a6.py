@@ -14,6 +14,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import warnings
@@ -28,10 +29,25 @@ BASE_URL = "http://127.0.0.1:8000"
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_CHAT = "Resposta simulada: Olá"
 EXPECTED_CONFLICT = "Requisição em conflito."
+UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+NONCE_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+HEX_PATTERN = re.compile(r"^[0-9a-f]+$")
 
 
 class Failure(Exception):
     pass
+
+
+def valid_device_id(value):
+    return isinstance(value, str) and UUID_PATTERN.fullmatch(value) is not None
+
+
+def valid_nonce(value):
+    return isinstance(value, str) and NONCE_PATTERN.fullmatch(value) is not None
+
+
+def valid_signature(value):
+    return isinstance(value, str) and len(value) == 128 and HEX_PATTERN.fullmatch(value) is not None
 
 
 def signed_message(device_id, nonce_hex, purpose, method, path, body):
@@ -73,11 +89,9 @@ def safe_payload_summary(payload):
     if "paired" in payload:
         parts.append(f"paired={payload.get('paired') is True}")
     if "device_id" in payload:
-        device_id = payload.get("device_id")
-        parts.append(f"device_id_present={isinstance(device_id, str) and bool(device_id)}")
+        parts.append(f"device_id_valid={valid_device_id(payload.get('device_id'))}")
     if "challenge" in payload:
-        challenge = payload.get("challenge")
-        parts.append(f"challenge_present={isinstance(challenge, str) and bool(challenge)}")
+        parts.append(f"challenge_valid={valid_nonce(payload.get('challenge'))}")
     if "response" in payload:
         parts.append(safe_text_summary("response", payload.get("response")))
     if "detail" in payload:
@@ -101,7 +115,7 @@ def post(path, body, headers=None):
         raw = exc.read()
     try:
         payload = json.loads(raw.decode("utf-8")) if raw else {}
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         payload = {}
     if not isinstance(payload, dict):
         payload = {}
@@ -136,8 +150,8 @@ def challenge(payload):
     expect(status == 200, f"challenge status inesperado: {status}")
     device_id = result.get("device_id")
     nonce = result.get("challenge")
-    expect(isinstance(device_id, str) and bool(device_id), "challenge sem device_id")
-    expect(isinstance(nonce, str) and bool(nonce), "challenge sem challenge")
+    expect(valid_device_id(device_id), "challenge com device_id invalido")
+    expect(valid_nonce(nonce), "challenge com challenge invalido")
     return device_id, nonce
 
 
@@ -156,6 +170,7 @@ def pair(key, code):
     print(f"pareamento: status={status} {safe_payload_summary(result)}")
     expect(status == 201, f"pareamento status inesperado: {status}")
     expect(result.get("paired") is True, "pareamento nao confirmou paired=True")
+    expect(valid_device_id(result.get("device_id")), "pareamento retornou device_id invalido")
     expect(result.get("device_id") == device_id, "pareamento retornou device_id divergente")
     return device_id
 
@@ -163,10 +178,12 @@ def pair(key, code):
 def authenticated_headers(key, device_id, path, body):
     device_id, nonce = challenge({"purpose": "authenticate", "device_id": device_id})
     message = signed_message(device_id, nonce, "authenticate", "POST", path, body)
+    signature = sign(key, message)
+    expect(valid_signature(signature), "assinatura local invalida")
     return {
         "X-Elion-Device-Id": device_id,
         "X-Elion-Challenge": nonce,
-        "X-Elion-Signature": sign(key, message),
+        "X-Elion-Signature": signature,
     }
 
 
@@ -286,6 +303,9 @@ def main():
         run()
     except Failure as exc:
         print(f"falha: {exc}", file=sys.stderr)
+        return 1
+    except Exception:
+        print("falha: erro inesperado sem detalhes", file=sys.stderr)
         return 1
     return 0
 
