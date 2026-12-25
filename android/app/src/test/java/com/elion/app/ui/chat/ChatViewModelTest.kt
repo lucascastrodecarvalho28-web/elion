@@ -197,7 +197,9 @@ class ChatViewModelTest {
                 results.add(ElionOutcome.Success(ChatReply("Ok")))
             }
             val localStorage = FakeDeviceIdStorage(deviceId)
-            val viewModel = ChatViewModel(localApi, localStorage, testDispatcher)
+            val viewModel = ChatViewModel(localApi, localStorage, testDispatcher).apply {
+                onSessionPaired(deviceId, 1)
+            }
             viewModel.onInputChanged("Mensagem concorrente")
 
             val ready = CountDownLatch(workers)
@@ -340,7 +342,7 @@ class ChatViewModelTest {
         assertNull(state.errorMessage)
         assertTrue(state.messages.isEmpty())
         assertFalse(state.isLoading)
-        assertEquals(marker, storage.stored)
+        assertEquals(deviceId, storage.stored)
     }
 
     @Test
@@ -365,7 +367,7 @@ class ChatViewModelTest {
         assertEquals(1, api.calls.size)
         assertFalse(viewModel.uiState.value.isLoading)
         assertTrue(viewModel.uiState.value.messages.isEmpty())
-        assertEquals(marker, storage.stored)
+        assertEquals(deviceId, storage.stored)
 
         // Só um novo pareamento com sucesso libera a sessão.
         storage.throwOnClear = null
@@ -448,11 +450,8 @@ class ChatViewModelTest {
             storage.stored = otherDeviceId
             viewModel.onSessionPaired(otherDeviceId, 2)
             release.countDown()
-
-            val deadline = System.currentTimeMillis() + 5_000
-            while (api.returned < 1 && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10)
-            }
+            // Espera a tarefa antiga terminar no executor de IO e processa a continuação dela.
+            waitForIo(ioExecutor)
             runCurrent()
 
             assertEquals(1, api.returned)
@@ -460,9 +459,13 @@ class ChatViewModelTest {
             assertNull(viewModel.uiState.value.errorMessage)
             assertFalse(viewModel.uiState.value.isLoading)
 
+            api.beforeReturn = null
             viewModel.onInputChanged("Mensagem nova")
             viewModel.send()
-            advanceUntilIdle()
+            runCurrent()
+            // Espera a tarefa nova terminar no executor de IO e processa a continuação dela.
+            waitForIo(ioExecutor)
+            runCurrent()
 
             val state = viewModel.uiState.value
             assertEquals(2, api.calls.size)
@@ -556,6 +559,8 @@ class ChatViewModelTest {
         // Evento antigo não libera; um pareamento novo (geração maior) libera.
         viewModel.onSessionPaired(deviceId, 5)
         viewModel.resetSession()
+        // O pareamento novo salva o device_id antes de ativar a sessão.
+        storage.stored = deviceId
         viewModel.onSessionPaired(deviceId, 6)
         viewModel.onInputChanged("Sessão nova")
         viewModel.send()
@@ -731,6 +736,12 @@ class ChatViewModelTest {
 
         assertTrue(dispatched)
         assertEquals(1, api.calls.size)
+    }
+
+    private fun waitForIo(executor: java.util.concurrent.Executor) {
+        val done = CountDownLatch(1)
+        executor.execute { done.countDown() }
+        assertTrue(done.await(5, TimeUnit.SECONDS))
     }
 
     private fun newViewModel(): ChatViewModel = ChatViewModel(
