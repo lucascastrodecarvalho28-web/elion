@@ -1,9 +1,11 @@
 # Estado Atual do ELION
 
-**Versão:** 0.10
-**Atualização em 22/12/2026**
+**Versão:** 0.11
+**Atualização em 25/12/2026**
 
 **Status.** A ponte do app Android concluiu a A.4 (até a A.4.4) em `44fb3b4`, a A.5.1 na `main` em `b36e094`, a A.5.2 pelo PR #48 na `main` em `d0017ee` e a A.6 pelo PR #50 na `main` em `14f618b`. O bloco A da ponte está fechado. A seção 2.8 registra o fechamento e a seção 8 apresenta a fila.
+
+**Atualização de 25/12/2026.** O bloco B do app Android concluiu as etapas B.1 a B.4 na `main`: B.1 pelo PR #52 (`8c80bc8`), B.2 pelo PR #53 (`92ca99a`), B.3 pelo PR #54 (`c28a94f`) e B.4 pelo PR #55 (`8a1c3fa`). O PR #56 (`5536cb5`) integrou a infraestrutura de CI Python. A `main` está em `8a1c3fa`, com 1.204 testes Python aprovados, 30 ignorados, zero falhas e zero erros de coleta no GitHub Actions. Os testes JVM Android, a compilação e a publicação do APK debug foram aprovados. A validação operacional em aparelho real continua pendente. A seção 2.9 registra o bloco B e a seção 8 apresenta a fila.
 
 **Histórico de 19/12/2026**
 
@@ -176,6 +178,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
+- Suíte completa sem banco após a B.4, na `main` em `8a1c3fa`, com 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta em 25/12/2026, executada no GitHub Actions pelo workflow Python do PR #56. A execução não configurou as URLs dos bancos de laboratório; os 30 testes ignorados não contam como aprovados e não representam validação operacional.
+- Testes JVM Android, compilação do APK debug (`assembleDebug`) e publicação do artefato `elion-debug-apk` aprovados no workflow `android.yml` do PR #55, no commit `1b11d8a`, em 25/12/2026.
 - Suíte completa sem banco após a A.6, na `main` em `14f618b`, com 1.204 aprovados, 30 ignorados e 0 falhas em 22/12/2026.
 - Suíte completa sem banco após a A.5.2, na `main` em `d0017ee`, com 1.197 aprovados, 27 ignorados e 0 falhas em 22/12/2026.
 - Suíte completa sem banco após a A.5.1, na `main` em `b36e094`, com 1.172 aprovados, 27 ignorados e 0 falhas em 21/12/2026.
@@ -270,6 +274,22 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - **A32-03.** Documentar o contrato de serialização para o cliente Android.
 - **A32-04.** Validar em operação se o aparelho e o Telegram real identificam o mesmo proprietário.
 
+### 2.9 App Android (bloco B) em 25/12/2026
+
+| Etapa | PR | Commit na main | Entrega |
+|---|---|---|---|
+| B.1 | #52 | `8c80bc8` | Esqueleto Android em Kotlin com Jetpack Compose, sem rede, e workflow `android.yml` com compilação do APK debug. |
+| B.2 | #53 | `92ca99a` | Protocolo elion-v1 puro em Kotlin, testes JVM e contrato `docs/contrato-ponte-android.md`. |
+| B.3 | #54 | `c28a94f` | Chave ECDSA P-256 no AndroidKeyStore, cliente HTTP local da ponte e `DeviceIdStore` com apenas o `device_id`. |
+| B.4 | #55 | `8a1c3fa` | Fluxo e tela de pareamento, `ChatScreen` mínimo como destino, `ElionApp`, testes JVM do ViewModel e duas dependências novas. |
+
+- O PR #55 teve dois commits antes do merge: `3f41954` (implementação) e `1b11d8a` (merge da `main` na branch `feat/android-pairing-b4`, sem rebase e sem force push). O diff em relação à `main` ficou restrito aos 12 arquivos da B.4, com 645 inserções e 15 exclusões.
+- **CI Python (PR #56, `5536cb5`).** O workflow `.github/workflows/python.yml` instala as dependências e roda `python -m pytest` em push e pull request, com Python 3.14, permissões mínimas (`contents: read`) e sem segredos, bancos ou serviços reais.
+- **Validação automatizada.** No commit `1b11d8a`, os workflows Python e Android passaram. A suíte Python registrou 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta; os testes JVM Android passaram; o APK debug foi compilado e publicado como artefato `elion-debug-apk`.
+- **Limpeza pós-merge.** As branches `ci/python-tests` e `feat/android-pairing-b4` foram excluídas depois do merge dos PRs #55 e #56.
+- **Validação operacional em aparelho real: pendente.** Não houve instalação do APK em aparelho real, pareamento contra o servidor real nem uso do chat em aparelho real. A validação automatizada não prova esses comportamentos.
+- **Próxima etapa planejada:** B.5 — chat autenticado com idempotência. A B.4 entregou apenas o destino mínimo de chat; a B.5 não está implementada.
+
 ## 3. Arquivos relevantes
 - AGENTS.md
 - main.py
@@ -339,6 +359,8 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - Os testes de integração separam operações administrativas de preparação e limpeza, realizadas por `ELION_OPERATIONAL_TEST_ADMIN_URL`, das operações executadas pelo repositório.
 - A validação local confirmou persistência, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, bloqueio de DELETE, bloqueio de transferência de propriedade e TLS ativo.
 - A role `elion_test_admin` e sua capacidade de bypass de RLS são exclusivas do laboratório de testes e não devem ser utilizadas pela aplicação.
+- O app Android (bloco B) tem validação automatizada na nuvem, com testes JVM e compilação do APK debug. A validação operacional em aparelho real, incluindo instalação, pareamento contra o servidor real e uso do chat, continua pendente.
+- A B.5 não está implementada; o `ChatScreen` da B.4 é apenas o destino após o pareamento.
 **Registros históricos da auditoria de 05/12/2026:**
 - A necessidade das permissões de auditoria continua em análise no laboratório.
 - O Identity Resolver foi validado operacionalmente em banco isolado com cinco migrações.
@@ -357,7 +379,11 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 
 ## 7. Qualidade e validação
 
-**Última execução completa.** A suíte sem banco registrou 1.204 aprovados, 30 ignorados e 0 falhas em 22/12/2026, na `main` em `14f618b`, após o PR #50. Teste ignorado nunca conta como aprovado.
+**Última execução completa.** A suíte sem banco registrou 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta em 25/12/2026, na `main` em `8a1c3fa`, após o PR #55, executada no GitHub Actions pelo workflow Python do PR #56. A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+
+**Validação Android em 25/12/2026.** No commit `1b11d8a`, os testes JVM Android (`testDebugUnitTest`), a compilação do APK debug (`assembleDebug`) e a publicação do artefato `elion-debug-apk` foram aprovados no GitHub Actions. Essa é validação automatizada; a validação operacional em aparelho real está pendente.
+
+**Execução anterior (22/12/2026, pós-A.6).** A suíte sem banco registrou 1.204 aprovados, 30 ignorados e 0 falhas em 22/12/2026, na `main` em `14f618b`, após o PR #50. Teste ignorado nunca conta como aprovado.
 
 **Execução anterior (22/12/2026, pós-A.5.2).** A suíte sem banco registrou 1.197 aprovados, 27 ignorados e 0 falhas em 22/12/2026, na `main` em `d0017ee`. Teste ignorado nunca conta como aprovado.
 
@@ -452,6 +478,14 @@ Os testes automatizados não substituem validações de serviços externos, audi
 4. Planejar a instalação do pgvector e implementar a busca semântica.
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
+
+**Fila em 25/12/2026**
+
+- Bloco B concluído até a B.4: B.1 (PR #52, `8c80bc8`), B.2 (PR #53, `92ca99a`), B.3 (PR #54, `c28a94f`) e B.4 (PR #55, `8a1c3fa`).
+- CI Python integrada pelo PR #56 (`5536cb5`). A `main` está em `8a1c3fa`.
+- Próxima etapa planejada: B.5 — chat autenticado com idempotência. Ainda não implementada.
+- Validação operacional em aparelho real continua pendente.
+- Demais itens da fila anterior permanecem como estavam.
 
 **Fila em 22/12/2026**
 
