@@ -9,4 +9,8 @@
     <string name="pairing_loading_description">Pareando aparelho</string>
     <string name="chat_title">Chat</string>
     <string name="chat_paired_message">Aparelho pareado.</string>
+    <string name="chat_input_label">Mensagem</string>
+    <string name="chat_send_button">Enviar</string>
+    <string name="chat_resend_button">Reenviar</string>
+    <string name="chat_loading_description">Enviando mensagem</string>
 </resources>
