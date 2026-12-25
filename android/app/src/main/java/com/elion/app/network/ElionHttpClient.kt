@@ -23,7 +23,7 @@ import java.net.URL
 class ElionHttpClient(
     baseUrl: String = DEFAULT_BASE_URL,
     private val signer: ElionSigner,
-) : ElionPairingApi {
+) : ElionPairingApi, ElionChatApi {
     private val baseUrl: String = normalizeBaseUrl(baseUrl)
 
     fun health(): ElionOutcome<Unit> {
@@ -109,7 +109,7 @@ class ElionHttpClient(
         return ElionOutcome.Success(Unit)
     }
 
-    fun chat(deviceId: String, requestId: String, message: String): ElionOutcome<ChatReply> {
+    override fun chat(deviceId: String, requestId: String, message: String): ElionOutcome<ChatReply> {
         if (!ElionProtocol.isValidDeviceId(deviceId) || !ElionProtocol.isValidDeviceId(requestId)) {
             return elionFailure(ElionErrorKind.INVALID_REQUEST)
         }

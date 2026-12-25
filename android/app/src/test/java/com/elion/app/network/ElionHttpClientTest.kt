@@ -338,6 +338,62 @@ class ElionHttpClientTest {
     }
 
     @Test
+    fun `401 no desafio interrompe o chat sem chamar a rota`() {
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> Response(401, "{\"detail\":\"$marker\"}")
+                else -> Response(404, "{}")
+            }
+        }
+
+        val outcome = client.chat(deviceId, requestId, "Olá")
+        assertTrue(outcome is ElionOutcome.Failure)
+        val failure = outcome as ElionOutcome.Failure
+        assertEquals(ElionErrorKind.UNAUTHORIZED, failure.kind)
+        assertEquals(genericMessage(ElionErrorKind.UNAUTHORIZED), failure.message)
+        assertFalse(failure.message.contains(marker))
+        assertEquals(1, requests.size)
+        assertEquals("/auth/challenge", requests[0].path)
+    }
+
+    @Test
+    fun `reenvio de 502 armazenado devolve 502 com mesmo corpo e request id`() {
+        val message = "Mensagem com 502"
+        val nonces = listOf(nonce, nonce2, nonce, nonce2, nonce, nonce2)
+        var challengeCount = 0
+        responder = { request ->
+            when (request.path) {
+                "/auth/challenge" -> {
+                    val chosen = nonces[challengeCount % nonces.size]
+                    challengeCount++
+                    challengeResponse(challenge = chosen)
+                }
+                "/chat" -> Response(502, "{\"detail\":\"$marker\"}")
+                else -> Response(404, "{}")
+            }
+        }
+
+        val first = client.chat(deviceId, requestId, message)
+        val second = client.chat(deviceId, requestId, message)
+        for (outcome in listOf(first, second)) {
+            assertTrue(outcome is ElionOutcome.Failure)
+            val failure = outcome as ElionOutcome.Failure
+            assertEquals(ElionErrorKind.PROVIDER_UNAVAILABLE, failure.kind)
+            assertEquals(genericMessage(ElionErrorKind.PROVIDER_UNAVAILABLE), failure.message)
+            assertFalse(failure.message.contains(marker))
+        }
+        assertEquals(4, requests.size)
+        val firstChat = requests[1]
+        val secondChat = requests[3]
+        assertEquals(requestId, requestIdOf(firstChat.body))
+        assertEquals(requestId, requestIdOf(secondChat.body))
+        assertTrue(firstChat.body.contentEquals(secondChat.body))
+        assertEquals(nonce, firstChat.header("X-Elion-Challenge"))
+        assertEquals(nonce2, secondChat.header("X-Elion-Challenge"))
+        assertFalse(firstChat.header("X-Elion-Signature") == secondChat.header("X-Elion-Signature"))
+    }
+
+    @Test
     fun `erros HTTP viram categorias com mensagens estaticas sem vazamento`() {
         responder = { request ->
             when (request.path) {

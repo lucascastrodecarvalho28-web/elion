@@ -25,6 +25,7 @@ data class PairingUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val pairedDeviceId: String? = null,
+    val pairingGeneration: Long = 0,
 ) {
     val isPaired: Boolean get() = pairedDeviceId != null
 }
@@ -41,6 +42,12 @@ class PairingViewModel(
         ),
     )
     val uiState: StateFlow<PairingUiState> = _uiState.asStateFlow()
+
+    /** Volta ao pareamento em memória após uma sessão invalidada (por exemplo, 401). */
+    fun onSessionCleared() {
+        val current = _uiState.value
+        _uiState.value = PairingUiState(pairingGeneration = current.pairingGeneration + 1)
+    }
 
     fun onCodeChanged(value: String) {
         _uiState.update { current ->
@@ -101,7 +108,11 @@ class PairingViewModel(
                             }
                         } else {
                             deviceIdStorage.save(deviceId)
-                            _uiState.value = PairingUiState(pairedDeviceId = deviceId)
+                            val nextGeneration = _uiState.value.pairingGeneration + 1
+                            _uiState.value = PairingUiState(
+                                pairedDeviceId = deviceId,
+                                pairingGeneration = nextGeneration,
+                            )
                         }
                     }
                     is ElionOutcome.Failure -> {
