@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Elion</string>
+    <string name="pairing_title">Parear aparelho</string>
+    <string name="pairing_subtitle">Digite o código exibido no servidor local.</string>
+    <string name="pairing_code_label">Código de pareamento</string>
+    <string name="pairing_code_placeholder">XXXX-XXXX-XXXX-XXXX</string>
+    <string name="pairing_submit_button">Parear</string>
+    <string name="pairing_loading_description">Pareando aparelho</string>
+    <string name="chat_title">Chat</string>
+    <string name="chat_paired_message">Aparelho pareado.</string>
 </resources>

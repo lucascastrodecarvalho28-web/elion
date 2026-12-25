@@ -23,7 +23,7 @@ import java.net.URL
 class ElionHttpClient(
     baseUrl: String = DEFAULT_BASE_URL,
     private val signer: ElionSigner,
-) {
+) : ElionPairingApi {
     private val baseUrl: String = normalizeBaseUrl(baseUrl)
 
     fun health(): ElionOutcome<Unit> {
@@ -35,7 +35,7 @@ class ElionHttpClient(
         return ElionOutcome.Success(Unit)
     }
 
-    fun requestChallengeForPair(): ElionOutcome<AuthChallenge> {
+    override fun requestChallengeForPair(): ElionOutcome<AuthChallenge> {
         val publicKey = publicKeyHex() ?: return localFailure()
         val body = "{\"purpose\":\"pair\",\"public_key\":\"$publicKey\"}"
         return requestChallenge(body)
@@ -49,7 +49,7 @@ class ElionHttpClient(
         return requestChallenge(body)
     }
 
-    fun pair(code: String, challenge: AuthChallenge): ElionOutcome<PairingSuccess> {
+    override fun pair(code: String, challenge: AuthChallenge): ElionOutcome<PairingSuccess> {
         if (!ElionProtocol.isValidDeviceId(challenge.deviceId)) {
             return elionFailure(ElionErrorKind.INVALID_RESPONSE)
         }
