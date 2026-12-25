@@ -640,7 +640,9 @@ class ChatViewModelTest {
             viewModel.onSessionPaired(otherDeviceId, 2)
             viewModel.onInputChanged("Depois do pareamento")
             viewModel.send()
-            advanceUntilIdle()
+            runCurrent()
+            waitForIo(executor)
+            runCurrent()
 
             assertEquals(2, api.calls.size)
             assertEquals(otherDeviceId, api.calls[1].deviceId)
