@@ -41,6 +41,7 @@ import java.security.spec.ECGenParameterSpec
 
 class ElionHttpClientTest {
     private val deviceId = "11111111-1111-4111-8111-111111111111"
+    private val otherDeviceId = "33333333-3333-4333-8333-333333333333"
     private val requestId = "11111111-1111-4111-8111-222222222222"
     private val nonce = "0123456789abcdef".repeat(4)
     private val nonce2 = "fedcba9876543210".repeat(4)
@@ -829,13 +830,13 @@ class ElionHttpClientTest {
 
     private class FakeSharedPreferences private constructor(
         val values: MutableMap<String, Any?>,
-        private val disk: MutableMap<String, Any?>,
+        val disk: MutableMap<String, Any?>,
     ) : SharedPreferences {
         constructor() : this(mutableMapOf(), mutableMapOf())
         constructor(disk: Map<String, Any?>) : this(HashMap(disk), HashMap(disk))
 
-        private val commitResults = ArrayDeque<Boolean>()
-        private var failAll = false
+        val commitResults = ArrayDeque<Boolean>()
+        var failAll = false
         @Volatile
         var beforeCommit: (() -> Unit)? = null
 
@@ -927,11 +928,15 @@ class ElionHttpClientTest {
         }
 
         override fun commit(): Boolean {
-            beforeCommit?.invoke()
-            val success = if (failAll) false else commitResults.removeFirstOrNull() ?: true
+            preferences.beforeCommit?.invoke()
+            val success = if (preferences.failAll) {
+                false
+            } else {
+                preferences.commitResults.removeFirstOrNull() ?: true
+            }
             if (success) {
-                disk.clear()
-                disk.putAll(preferences.values)
+                preferences.disk.clear()
+                preferences.disk.putAll(preferences.values)
             }
             return success
         }
