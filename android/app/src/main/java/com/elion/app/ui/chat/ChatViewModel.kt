@@ -33,6 +33,7 @@ data class ChatUiState(
     val errorMessage: String? = null,
     val canResend: Boolean = false,
     val unauthenticated: Boolean = false,
+    val invalidationPending: Boolean = false,
 )
 
 /**
@@ -67,6 +68,7 @@ class ChatViewModel(
     private var activeDeviceId: String? = null
     private var activeEventGeneration = Long.MIN_VALUE
     private var rejectedEventGeneration = Long.MIN_VALUE
+    private var invalidationToken = 0L
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -206,21 +208,50 @@ class ChatViewModel(
     }
 
     private fun invalidateSessionLocked() {
-        try {
-            deviceIdStorage.clear()
-        } catch (_: Exception) {
-            // Falha na limpeza não devolve a sessão: o app volta ao pareamento sem detalhes.
-        }
         sessionBlocked = true
         rejectedEventGeneration = maxOf(rejectedEventGeneration, activeEventGeneration)
         generation++
         pending = null
-        _uiState.value = ChatUiState(unauthenticated = true)
+        val token = ++invalidationToken
+        _uiState.value = ChatUiState(unauthenticated = true, invalidationPending = true)
+        startInvalidationPersistenceLocked(token)
     }
 
-    /** Limpa todo o estado visual. Não libera a sessão: o envio segue bloqueado até [onSessionPaired]. */
+    /**
+     * Persiste a invalidação no dispatcher de IO. O bloqueio em memória já foi
+     * aplicado. Uma conclusão atrasada de tentativa antiga não altera o estado.
+     * Em cancelamento, invalidationPending só é liberado depois que a operação
+     * de IO termina de fato; assim uma gravação antiga não interfere no novo
+     * pareamento. O cancelamento continua sendo propagado no fim.
+     */
+    private fun startInvalidationPersistenceLocked(token: Long) {
+        viewModelScope.launch {
+            var cancellation: CancellationException? = null
+            try {
+                withContext(ioDispatcher) { deviceIdStorage.clear() }
+            } catch (cancelled: CancellationException) {
+                cancellation = cancelled
+            } catch (_: Exception) {
+                // Falha na limpeza não devolve a sessão nem vaza detalhes.
+            }
+            // O withContext só retorna (ou lança) depois que o bloco de IO
+            // terminou; em cancelamento, a gravação já não está em andamento.
+            synchronized(lock) {
+                if (token == invalidationToken && sessionBlocked && _uiState.value.unauthenticated) {
+                    _uiState.value = _uiState.value.copy(invalidationPending = false)
+                }
+            }
+            cancellation?.let { throw it }
+        }
+    }
+
+    /**
+     * Limpa todo o estado visual. Não libera a sessão e não contorna uma
+     * invalidação ainda pendente de persistência.
+     */
     fun resetSession() {
         synchronized(lock) {
+            if (_uiState.value.invalidationPending) return
             generation++
             pending = null
             _uiState.value = ChatUiState()
@@ -236,6 +267,7 @@ class ChatViewModel(
     fun onSessionPaired(deviceId: String, eventGeneration: Long) {
         if (!ElionProtocol.isValidDeviceId(deviceId)) return
         synchronized(lock) {
+            if (_uiState.value.invalidationPending) return
             if (eventGeneration < activeEventGeneration) return
             if (eventGeneration == activeEventGeneration) {
                 // Mesma geração: a repetição idempotente do mesmo evento não altera nada

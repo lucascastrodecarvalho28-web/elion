@@ -183,6 +183,56 @@ class PairingViewModelTest {
     }
 
     @Test
+    fun `falha ao salvar pareamento nao ativa sessao e mostra mensagem estatica`() = runTest(testDispatcher) {
+        storage.saveResult = false
+        val viewModel = PairingViewModel(api, storage, testDispatcher)
+        viewModel.onCodeChanged(validCode)
+        viewModel.submitPairing()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isPaired)
+        assertNull(state.pairedDeviceId)
+        assertFalse(state.isLoading)
+        assertEquals(PairingViewModel.SAVE_FAILED_MESSAGE, state.errorMessage)
+        assertFalse(state.errorMessage!!.contains(marker))
+        assertEquals(1, storage.saveCalls)
+        assertNull(storage.stored)
+        assertEquals(1, api.pairCalls)
+    }
+
+    @Test
+    fun `excecao ao salvar pareamento nao ativa sessao nem vaza detalhe`() = runTest(testDispatcher) {
+        storage.throwOnSave = IllegalStateException(marker)
+        val viewModel = PairingViewModel(api, storage, testDispatcher)
+        viewModel.onCodeChanged(validCode)
+        viewModel.submitPairing()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isPaired)
+        assertNull(state.pairedDeviceId)
+        assertFalse(state.isLoading)
+        assertEquals(PairingViewModel.SAVE_FAILED_MESSAGE, state.errorMessage)
+        assertFalse(state.errorMessage!!.contains(marker))
+        assertNull(storage.stored)
+    }
+
+    @Test
+    fun `excecao ao carregar armazenamento abre no pareamento sem chamar rede`() = runTest(testDispatcher) {
+        storage.throwOnLoad = IllegalStateException(marker)
+        val viewModel = PairingViewModel(api, storage, testDispatcher)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isPaired)
+        assertNull(state.pairedDeviceId)
+        assertNull(state.errorMessage)
+        assertEquals(0, api.challengeCalls)
+        assertEquals(0, api.pairCalls)
+    }
+
+    @Test
     fun `submissao dupla enquanto carrega dispara somente uma requisicao`() = runTest(testDispatcher) {
         val viewModel = PairingViewModel(api, storage, testDispatcher)
         viewModel.onCodeChanged(validCode)
@@ -261,15 +311,32 @@ class PairingViewModelTest {
 
     private class FakeDeviceIdStorage : DeviceIdStorage {
         var stored: String? = null
+        @Volatile
+        var saveResult = true
+        @Volatile
+        var clearResult = true
+        @Volatile
+        var throwOnLoad: RuntimeException? = null
+        @Volatile
+        var throwOnSave: RuntimeException? = null
+        @Volatile
+        var saveCalls = 0
 
-        override fun load(): String? = stored
-
-        override fun save(deviceId: String) {
-            stored = deviceId
+        override fun load(): String? {
+            throwOnLoad?.let { throw it }
+            return stored
         }
 
-        override fun clear() {
-            stored = null
+        override fun save(deviceId: String): Boolean {
+            saveCalls++
+            throwOnSave?.let { throw it }
+            if (saveResult) stored = deviceId
+            return saveResult
+        }
+
+        override fun clear(): Boolean {
+            if (clearResult) stored = null
+            return clearResult
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.elion.app.ui.chat
 
+import androidx.lifecycle.viewModelScope
 import com.elion.app.data.DeviceIdStorage
 import com.elion.app.network.ElionChatApi
 import com.elion.app.protocol.ChatReply
@@ -8,6 +9,7 @@ import com.elion.app.protocol.ElionOutcome
 import com.elion.app.protocol.genericMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
@@ -579,6 +581,190 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `resetSession e onSessionPaired nao contornam invalidacao pendente`() = runTest(testDispatcher) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        storage.beforeClear = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        api.results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        api.results.add(ElionOutcome.Success(ChatReply("Sessão nova")))
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val ioDispatcher = executor.asCoroutineDispatcher()
+        try {
+            val viewModel = ChatViewModel(
+                api = api,
+                deviceIdStorage = storage,
+                ioDispatcher = ioDispatcher,
+                requestIdFactory = { "22222222-2222-4222-8222-${nextId().toString().padStart(12, '0')}" },
+            )
+            viewModel.onSessionPaired(deviceId, 1)
+            viewModel.onInputChanged("Mensagem")
+            viewModel.send()
+            runCurrent()
+            waitForIo(executor)
+            runCurrent()
+            runCurrent()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+            var state = viewModel.uiState.value
+            assertTrue(state.unauthenticated)
+            assertTrue(state.invalidationPending)
+            assertEquals(1, api.calls.size)
+
+            // Enquanto a persistência não termina, nada libera a sessão.
+            viewModel.resetSession()
+            viewModel.onSessionPaired(otherDeviceId, 2)
+            viewModel.onInputChanged("Tentativa")
+            viewModel.send()
+            viewModel.resend()
+            state = viewModel.uiState.value
+            assertTrue(state.unauthenticated)
+            assertTrue(state.invalidationPending)
+            assertTrue(state.messages.isEmpty())
+            assertEquals(1, api.calls.size)
+
+            release.countDown()
+            waitForIo(executor)
+            runCurrent()
+
+            state = viewModel.uiState.value
+            assertFalse(state.invalidationPending)
+            assertTrue(state.unauthenticated)
+            assertNull(storage.stored)
+
+            viewModel.resetSession()
+            assertEquals(ChatUiState(), viewModel.uiState.value)
+            storage.stored = otherDeviceId
+            viewModel.onSessionPaired(otherDeviceId, 2)
+            viewModel.onInputChanged("Depois do pareamento")
+            viewModel.send()
+            advanceUntilIdle()
+
+            assertEquals(2, api.calls.size)
+            assertEquals(otherDeviceId, api.calls[1].deviceId)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `falha total de clear mantem sessao bloqueada em memoria`() = runTest(testDispatcher) {
+        storage.clearResult = false
+        api.results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        val viewModel = newViewModel()
+        viewModel.onInputChanged("Mensagem")
+        viewModel.send()
+        advanceUntilIdle()
+
+        var state = viewModel.uiState.value
+        assertFalse(state.invalidationPending)
+        assertTrue(state.unauthenticated)
+        assertEquals(deviceId, storage.stored)
+
+        viewModel.resetSession()
+        viewModel.onInputChanged("Outra")
+        viewModel.send()
+        advanceUntilIdle()
+        assertEquals(1, api.calls.size)
+        state = viewModel.uiState.value
+        assertTrue(state.messages.isEmpty())
+    }
+
+    @Test
+    fun `cancelamento da persistencia libera apos o fim do io sem reativar sessao antiga`() = runTest(testDispatcher) {
+        storage.throwOnClear = CancellationException(marker)
+        api.results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        api.results.add(ElionOutcome.Success(ChatReply("Sessão nova")))
+        val viewModel = newViewModel()
+        viewModel.onInputChanged("Mensagem")
+        viewModel.send()
+        advanceUntilIdle()
+
+        // O IO já terminou: libera a recuperação, mas não reativa a sessão antiga.
+        var state = viewModel.uiState.value
+        assertTrue(state.unauthenticated)
+        assertFalse(state.invalidationPending)
+
+        viewModel.resetSession()
+        assertEquals(ChatUiState(), viewModel.uiState.value)
+        viewModel.onInputChanged("Antes de parear")
+        viewModel.send()
+        advanceUntilIdle()
+        assertEquals(1, api.calls.size)
+
+        storage.stored = otherDeviceId
+        viewModel.onSessionPaired(otherDeviceId, 2)
+        viewModel.onInputChanged("Depois do pareamento")
+        viewModel.send()
+        advanceUntilIdle()
+        assertEquals(2, api.calls.size)
+        assertEquals(otherDeviceId, api.calls[1].deviceId)
+        state = viewModel.uiState.value
+        assertFalse(state.unauthenticated)
+    }
+
+    @Test
+    fun `cancelamento do escopo durante o clear so libera depois do io terminar e mantem sessao antiga bloqueada`() = runTest(testDispatcher) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        storage.beforeClear = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        api.results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val ioDispatcher = executor.asCoroutineDispatcher()
+        try {
+            val viewModel = ChatViewModel(
+                api = api,
+                deviceIdStorage = storage,
+                ioDispatcher = ioDispatcher,
+                requestIdFactory = { "22222222-2222-4222-8222-${nextId().toString().padStart(12, '0')}" },
+            )
+            viewModel.onSessionPaired(deviceId, 1)
+            viewModel.onInputChanged("Mensagem")
+            viewModel.send()
+            runCurrent()
+            waitForIo(executor)
+            runCurrent()
+            runCurrent()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+            // Cancela o escopo enquanto o clear ainda está em andamento.
+            viewModel.viewModelScope.cancel()
+            runCurrent()
+
+            var state = viewModel.uiState.value
+            assertTrue(state.unauthenticated)
+            assertTrue(state.invalidationPending)
+            viewModel.resetSession()
+            viewModel.onSessionPaired(otherDeviceId, 2)
+            state = viewModel.uiState.value
+            assertTrue(state.unauthenticated)
+            assertTrue(state.invalidationPending)
+            assertEquals(1, api.calls.size)
+
+            release.countDown()
+            waitForIo(executor)
+            runCurrent()
+
+            state = viewModel.uiState.value
+            assertFalse(state.invalidationPending)
+            assertTrue(state.unauthenticated)
+            assertNull(storage.stored)
+
+            viewModel.resetSession()
+            assertEquals(ChatUiState(), viewModel.uiState.value)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun `envio e reenvio antes de ativar a sessao nao chamam a api`() = runTest(testDispatcher) {
         val viewModel = ChatViewModel(
             api = api,
@@ -789,26 +975,34 @@ class ChatViewModelTest {
     }
 
     private class FakeDeviceIdStorage(var stored: String?) : DeviceIdStorage {
+        @Volatile
         var clearCalls = 0
 
         @Volatile
         var throwOnClear: RuntimeException? = null
         @Volatile
         var throwOnLoad: RuntimeException? = null
+        @Volatile
+        var clearResult = true
+        @Volatile
+        var beforeClear: (() -> Unit)? = null
 
         override fun load(): String? {
             throwOnLoad?.let { throw it }
             return stored
         }
 
-        override fun save(deviceId: String) {
+        override fun save(deviceId: String): Boolean {
             stored = deviceId
+            return true
         }
 
-        override fun clear() {
+        override fun clear(): Boolean {
             clearCalls++
+            beforeClear?.invoke()
             throwOnClear?.let { throw it }
-            stored = null
+            if (clearResult) stored = null
+            return clearResult
         }
     }
 }

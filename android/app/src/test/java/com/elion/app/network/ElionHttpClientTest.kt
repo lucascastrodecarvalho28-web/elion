@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -23,6 +24,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.math.BigInteger
 import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
@@ -480,18 +484,153 @@ class ElionHttpClientTest {
         val store = DeviceIdStore(preferences)
         assertEquals(null, store.load())
 
-        store.save(deviceId)
+        assertTrue(store.save(deviceId))
         assertEquals(deviceId, store.load())
-        assertEquals(1, preferences.values.size)
-        assertEquals(deviceId, preferences.values.values.first())
+        assertEquals(deviceId, preferences.values["device_id"])
 
-        store.clear()
+        assertTrue(store.clear())
         assertEquals(null, store.load())
-        assertTrue(preferences.values.isEmpty())
+        assertFalse(preferences.values.containsKey("device_id"))
+        assertEquals(1, preferences.values.size)
+        assertEquals(true, preferences.values["session_invalidated"])
 
         assertThrows(IllegalArgumentException::class.java) { store.save(marker) }
         preferences.values["device_id"] = marker
         assertEquals(null, store.load())
+    }
+
+    @Test
+    fun `clear com sucesso persiste a marca e reinicio pede pareamento`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+
+        assertTrue(store.clear())
+        assertNull(store.load())
+        assertFalse(preferences.diskSnapshot().containsKey("device_id"))
+        assertEquals(true, preferences.diskSnapshot()["session_invalidated"])
+
+        val restarted = DeviceIdStore(preferences.restart())
+        assertNull(restarted.load())
+    }
+
+    @Test
+    fun `clear usa o fallback da marca quando o primeiro commit falha`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        preferences.failNextCommit()
+
+        assertTrue(store.clear())
+        assertNull(store.load())
+        assertEquals(true, preferences.diskSnapshot()["session_invalidated"])
+        assertFalse(preferences.diskSnapshot().containsKey("device_id"))
+
+        val restarted = DeviceIdStore(preferences.restart())
+        assertNull(restarted.load())
+    }
+
+    @Test
+    fun `clear com falha total bloqueia em memoria e limita o reinicio`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        preferences.failAllCommits()
+
+        assertFalse(store.clear())
+        assertNull(store.load())
+
+        // O que estava no disco antes da falha continua la; sem escrita possivel
+        // nao ha invalidacao local duravel nem garantia de outro 401.
+        val restarted = DeviceIdStore(preferences.restart())
+        assertEquals(deviceId, restarted.load())
+    }
+
+    @Test
+    fun `save com falha mantem incerteza e tenta persistir a marca de invalidacao`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        preferences.failNextCommit()
+
+        assertFalse(store.save(otherDeviceId))
+        assertNull(store.load())
+        assertEquals(true, preferences.diskSnapshot()["session_invalidated"])
+
+        val restarted = DeviceIdStore(preferences.restart())
+        assertNull(restarted.load())
+    }
+
+    @Test
+    fun `clear bem sucedido nao remove a incerteza de um save que falhou`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        preferences.failNextCommit()
+
+        assertFalse(store.save(otherDeviceId))
+        assertNull(store.load())
+
+        assertTrue(store.clear())
+        // Mesmo sem a marca visível, a incerteza anterior continua bloqueando.
+        preferences.values.remove("session_invalidated")
+        preferences.values["device_id"] = otherDeviceId
+        assertNull(store.load())
+
+        // Só um novo save bem-sucedido limpa a incerteza.
+        assertTrue(store.save(otherDeviceId))
+        assertEquals(otherDeviceId, store.load())
+    }
+
+    @Test
+    fun `reinicio antes da confirmacao do clear ainda le o device id antigo do disco`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        preferences.beforeCommit = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val result = executor.submit<Boolean> { store.clear() }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+            // clear() de verdade em andamento: a memória já mudou, mas o commit
+            // ainda não foi confirmado no disco. Um encerramento do processo
+            // aqui deixa o estado antigo persistido (janela residual de risco).
+            assertFalse(preferences.values.containsKey("device_id"))
+            assertEquals(true, preferences.values["session_invalidated"])
+            assertEquals(deviceId, preferences.diskSnapshot()["device_id"])
+            assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+
+            val restarted = DeviceIdStore(preferences.restart())
+            assertEquals(deviceId, restarted.load())
+
+            release.countDown()
+            assertTrue(result.get(5, TimeUnit.SECONDS))
+            assertNull(store.load())
+            assertNull(DeviceIdStore(preferences.restart()).load())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `save com falha total mantem incerteza em memoria e o estado antigo no disco`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        preferences.failAllCommits()
+
+        assertFalse(store.save(otherDeviceId))
+        assertNull(store.load())
+        assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+        val restarted = DeviceIdStore(preferences.restart())
+        assertEquals(deviceId, restarted.load())
     }
 
     private fun requestIdOf(body: ByteArray): String {
@@ -688,8 +827,29 @@ class ElionHttpClientTest {
         }
     }
 
-    private class FakeSharedPreferences : SharedPreferences {
-        val values = mutableMapOf<String, Any?>()
+    private class FakeSharedPreferences private constructor(
+        val values: MutableMap<String, Any?>,
+        private val disk: MutableMap<String, Any?>,
+    ) : SharedPreferences {
+        constructor() : this(mutableMapOf(), mutableMapOf())
+        constructor(disk: Map<String, Any?>) : this(HashMap(disk), HashMap(disk))
+
+        private val commitResults = ArrayDeque<Boolean>()
+        private var failAll = false
+        @Volatile
+        var beforeCommit: (() -> Unit)? = null
+
+        fun failNextCommit() {
+            commitResults.addLast(false)
+        }
+
+        fun failAllCommits() {
+            failAll = true
+        }
+
+        fun diskSnapshot(): Map<String, Any?> = HashMap(disk)
+
+        fun restart(): FakeSharedPreferences = FakeSharedPreferences(diskSnapshot())
 
         override fun getAll(): MutableMap<String, *> = HashMap(values)
 
@@ -766,7 +926,15 @@ class ElionHttpClientTest {
             return this
         }
 
-        override fun commit(): Boolean = true
+        override fun commit(): Boolean {
+            beforeCommit?.invoke()
+            val success = if (failAll) false else commitResults.removeFirstOrNull() ?: true
+            if (success) {
+                disk.clear()
+                disk.putAll(preferences.values)
+            }
+            return success
+        }
 
         override fun apply() = Unit
     }

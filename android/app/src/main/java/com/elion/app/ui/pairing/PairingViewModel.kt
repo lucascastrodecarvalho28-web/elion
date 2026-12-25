@@ -37,11 +37,16 @@ class PairingViewModel(
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        PairingUiState(
-            pairedDeviceId = deviceIdStorage.load()?.takeIf { ElionProtocol.isValidDeviceId(it) },
-        ),
+        PairingUiState(pairedDeviceId = loadDeviceIdSafely()),
     )
     val uiState: StateFlow<PairingUiState> = _uiState.asStateFlow()
+
+    private fun loadDeviceIdSafely(): String? = try {
+        deviceIdStorage.load()?.takeIf { ElionProtocol.isValidDeviceId(it) }
+    } catch (_: Exception) {
+        // Falha de leitura não derruba o app nem vaza detalhe: abre no pareamento.
+        null
+    }
 
     /** Volta ao pareamento em memória após uma sessão invalidada (por exemplo, 401). */
     fun onSessionCleared() {
@@ -107,12 +112,26 @@ class PairingViewModel(
                                 )
                             }
                         } else {
-                            deviceIdStorage.save(deviceId)
-                            val nextGeneration = _uiState.value.pairingGeneration + 1
-                            _uiState.value = PairingUiState(
-                                pairedDeviceId = deviceId,
-                                pairingGeneration = nextGeneration,
-                            )
+                            val saved = try {
+                                withContext(ioDispatcher) { deviceIdStorage.save(deviceId) }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (saved) {
+                                val nextGeneration = _uiState.value.pairingGeneration + 1
+                                _uiState.value = PairingUiState(
+                                    pairedDeviceId = deviceId,
+                                    pairingGeneration = nextGeneration,
+                                )
+                            } else {
+                                // O pareamento existe no servidor, mas não foi salvo localmente.
+                                // Não ativa a sessão; o usuário tenta parear novamente.
+                                _uiState.update {
+                                    it.copy(isLoading = false, errorMessage = SAVE_FAILED_MESSAGE)
+                                }
+                            }
                         }
                     }
                     is ElionOutcome.Failure -> {
@@ -139,6 +158,7 @@ class PairingViewModel(
 
     companion object {
         const val INVALID_CODE_MESSAGE = "Código inválido. Use o formato XXXX-XXXX-XXXX-XXXX."
+        const val SAVE_FAILED_MESSAGE = "Não foi possível salvar o pareamento. Tente novamente."
         private val pairingCodePattern = Regex("^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$")
 
         fun normalizeCode(raw: String): String = raw.trim().uppercase(Locale.ROOT)

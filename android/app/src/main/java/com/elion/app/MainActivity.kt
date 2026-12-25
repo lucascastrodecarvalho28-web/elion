@@ -18,8 +18,8 @@ class MainActivity : ComponentActivity() {
         val deviceIdStore = DeviceIdStore(this)
         val deviceIdStorage = object : DeviceIdStorage {
             override fun load(): String? = deviceIdStore.load()
-            override fun save(deviceId: String) = deviceIdStore.save(deviceId)
-            override fun clear() = deviceIdStore.clear()
+            override fun save(deviceId: String): Boolean = deviceIdStore.save(deviceId)
+            override fun clear(): Boolean = deviceIdStore.clear()
         }
         val client = ElionHttpClient(signer = AndroidKeyStoreSigner())
         setContent {
