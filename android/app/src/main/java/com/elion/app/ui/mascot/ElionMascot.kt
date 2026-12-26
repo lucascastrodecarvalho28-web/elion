@@ -19,9 +19,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
@@ -30,10 +35,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
- * Placeholder geométrico temporário do mascote (B.6.2).
- * A aparência definitiva depende de aprovação do Lucas na etapa B.6.3.
+ * Identidade visual do mascote do Elion — "Cápsula Viva" (B.6.3).
  *
  * Não conhece [com.elion.app.ui.chat.ChatViewModel], sessão nem rede.
  * Animação contínua ocorre somente em [MascotState.SENDING] com animações
@@ -67,31 +73,50 @@ fun ElionMascot(
         label = "mascotAccent",
     )
 
-    val containerColor = colorScheme.surfaceVariant
-    val animateContinuously = shouldAnimateContinuously(state, effectiveAnimationsEnabled)
+    val bodyColor = if (colorScheme.primaryContainer.luminance() > colorScheme.primary.luminance()) {
+        colorScheme.primaryContainer
+    } else {
+        colorScheme.primary
+    }
+    val visorColor = if (colorScheme.onPrimaryContainer.luminance() < colorScheme.onPrimary.luminance()) {
+        colorScheme.onPrimaryContainer
+    } else {
+        colorScheme.onPrimary
+    }
+    val visorIdleGlyphColor = if (visorColor == colorScheme.onPrimaryContainer) {
+        colorScheme.primaryContainer
+    } else {
+        colorScheme.onPrimaryContainer
+    }
+    val glyphColor = when (state) {
+        MascotState.IDLE, MascotState.SENDING -> visorIdleGlyphColor
+        MascotState.REPLIED, MascotState.ERROR -> {
+            if (accentColor.luminance() < 0.35f) {
+                lerp(accentColor, Color.White, 0.55f)
+            } else {
+                accentColor
+            }
+        }
+    }
 
-    val pulseScale = if (animateContinuously) {
+    val animateContinuously = shouldAnimateContinuously(state, effectiveAnimationsEnabled)
+    val pulsePhase = if (animateContinuously) {
         val transition = rememberInfiniteTransition(label = "mascotSendingPulse")
         val value by transition.animateFloat(
-            initialValue = 0.94f,
-            targetValue = 1.04f,
+            initialValue = 0f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = PULSE_DURATION_MS),
-                repeatMode = RepeatMode.Reverse,
+                repeatMode = RepeatMode.Restart,
             ),
-            label = "mascotPulseScale",
+            label = "mascotPulsePhase",
         )
         value
     } else {
-        1f
+        0f
     }
 
-    val pulseAlpha = if (animateContinuously) {
-        0.78f + ((pulseScale - 0.94f) / 0.10f) * 0.22f
-    } else {
-        1f
-    }
-
+    val glyphKind = mascotGlyphKind(state)
     val semanticsModifier = if (contentDescription != null) {
         modifier.semantics { this.contentDescription = contentDescription }
     } else {
@@ -99,50 +124,172 @@ fun ElionMascot(
     }
 
     Canvas(modifier = semanticsModifier.size(size)) {
-        val baseRadius = (this.size.minDimension / 2f) * 0.88f
-        val strokeWidth = (this.size.minDimension * 0.09f).coerceAtLeast(2f)
+        val unit = this.size.minDimension
+        val canvasWidth = this.size.width
 
-        drawCircle(
-            color = containerColor,
-            radius = baseRadius,
+        // Detalhe superior discreto.
+        val capWidth = unit * 0.26f
+        val capHeight = (unit * 0.085f).coerceAtLeast(2f)
+        val capLeft = (canvasWidth - capWidth) / 2f
+        val capTop = unit * 0.08f
+        drawRoundRect(
+            color = accentColor,
+            topLeft = Offset(capLeft, capTop),
+            size = Size(capWidth, capHeight),
+            cornerRadius = CornerRadius(capHeight / 2f, capHeight / 2f),
         )
 
-        drawCircle(
-            color = accentColor.copy(alpha = if (state == MascotState.IDLE) 0.7f else pulseAlpha),
-            radius = (baseRadius - strokeWidth / 2f) * pulseScale,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+        // Silhueta compacta de cápsula arredondada.
+        val bodyWidth = unit * 0.84f
+        val bodyHeight = unit * 0.68f
+        val bodyLeft = (canvasWidth - bodyWidth) / 2f
+        val bodyTop = unit * 0.21f
+        val bodyCorner = bodyHeight * 0.42f
+        drawRoundRect(
+            color = bodyColor,
+            topLeft = Offset(bodyLeft, bodyTop),
+            size = Size(bodyWidth, bodyHeight),
+            cornerRadius = CornerRadius(bodyCorner, bodyCorner),
         )
 
-        when (state) {
-            MascotState.IDLE -> {
+        // Borda de acento para reforçar a diferenciação por estado.
+        val rimStrokeWidth = (unit * 0.055f).coerceAtLeast(1.5f)
+        drawRoundRect(
+            color = accentColor,
+            topLeft = Offset(bodyLeft, bodyTop),
+            size = Size(bodyWidth, bodyHeight),
+            cornerRadius = CornerRadius(bodyCorner, bodyCorner),
+            style = Stroke(width = rimStrokeWidth),
+        )
+
+        // Visor frontal escuro.
+        val visorWidth = bodyWidth * 0.74f
+        val visorHeight = bodyHeight * 0.56f
+        val visorLeft = (canvasWidth - visorWidth) / 2f
+        val visorTop = bodyTop + (bodyHeight - visorHeight) / 2f
+        val visorCorner = visorHeight * 0.42f
+        drawRoundRect(
+            color = visorColor,
+            topLeft = Offset(visorLeft, visorTop),
+            size = Size(visorWidth, visorHeight),
+            cornerRadius = CornerRadius(visorCorner, visorCorner),
+        )
+
+        val visorCenterX = visorLeft + visorWidth / 2f
+        val visorCenterY = visorTop + visorHeight / 2f
+
+        when (glyphKind) {
+            MascotGlyphKind.CIRCULAR_EYES -> {
+                val eyeRadius = (visorHeight * 0.16f).coerceAtLeast(2f)
+                val eyeOffsetX = visorWidth * 0.21f
                 drawCircle(
-                    color = accentColor.copy(alpha = 0.55f),
-                    radius = baseRadius * 0.24f,
+                    color = glyphColor,
+                    radius = eyeRadius,
+                    center = Offset(visorCenterX - eyeOffsetX, visorCenterY),
+                )
+                drawCircle(
+                    color = glyphColor,
+                    radius = eyeRadius,
+                    center = Offset(visorCenterX + eyeOffsetX, visorCenterY),
                 )
             }
-            MascotState.SENDING -> {
+            MascotGlyphKind.HORIZONTAL_BARS -> {
+                val maxBarWidth = visorWidth * 0.58f
+                val barHeight = (visorHeight * 0.115f).coerceAtLeast(1.8f)
+                val barGap = visorHeight * 0.23f
+                val barCorner = barHeight / 2f
+                for (index in 0..2) {
+                    val fraction = mascotBarWidthFraction(
+                        barIndex = index,
+                        phase = pulsePhase,
+                        animateContinuously = animateContinuously,
+                    )
+                    val barWidth = maxBarWidth * fraction
+                    val barCenterY = visorCenterY + (index - 1) * barGap
+                    val alpha = if (animateContinuously) 0.72f + (fraction - 0.45f) * 0.5f else 1f
+                    drawRoundRect(
+                        color = glyphColor.copy(alpha = alpha.coerceIn(0.65f, 1f)),
+                        topLeft = Offset(visorCenterX - barWidth / 2f, barCenterY - barHeight / 2f),
+                        size = Size(barWidth, barHeight),
+                        cornerRadius = CornerRadius(barCorner, barCorner),
+                    )
+                }
+            }
+            MascotGlyphKind.ARCHED_EYES -> {
+                val archWidth = visorWidth * 0.24f
+                val archHeight = visorHeight * 0.28f
+                val archOffsetX = visorWidth * 0.21f
+                val archStroke = (visorHeight * 0.11f).coerceAtLeast(1.8f)
+                val archTop = visorCenterY - archHeight * 0.28f
                 drawArc(
-                    color = accentColor,
-                    startAngle = -90f,
-                    sweepAngle = 120f,
+                    color = glyphColor,
+                    startAngle = 200f,
+                    sweepAngle = 140f,
                     useCenter = false,
-                    style = Stroke(width = strokeWidth * 1.15f, cap = StrokeCap.Round),
+                    topLeft = Offset(visorCenterX - archOffsetX - archWidth / 2f, archTop),
+                    size = Size(archWidth, archHeight),
+                    style = Stroke(width = archStroke, cap = StrokeCap.Round),
+                )
+                drawArc(
+                    color = glyphColor,
+                    startAngle = 200f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(visorCenterX + archOffsetX - archWidth / 2f, archTop),
+                    size = Size(archWidth, archHeight),
+                    style = Stroke(width = archStroke, cap = StrokeCap.Round),
                 )
             }
-            MascotState.REPLIED -> {
-                drawCircle(
-                    color = accentColor,
-                    radius = baseRadius * 0.34f,
+            MascotGlyphKind.EXCLAMATION -> {
+                val strokeWidth = (visorHeight * 0.14f).coerceAtLeast(2f)
+                val lineTop = visorTop + visorHeight * 0.21f
+                val lineBottom = visorTop + visorHeight * 0.55f
+                drawLine(
+                    color = glyphColor,
+                    start = Offset(visorCenterX, lineTop),
+                    end = Offset(visorCenterX, lineBottom),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round,
                 )
-            }
-            MascotState.ERROR -> {
                 drawCircle(
-                    color = accentColor,
-                    radius = baseRadius * 0.28f,
+                    color = glyphColor,
+                    radius = strokeWidth * 0.52f,
+                    center = Offset(visorCenterX, visorTop + visorHeight * 0.77f),
                 )
             }
         }
     }
+}
+
+internal enum class MascotGlyphKind {
+    CIRCULAR_EYES,
+    HORIZONTAL_BARS,
+    ARCHED_EYES,
+    EXCLAMATION,
+}
+
+internal fun mascotGlyphKind(state: MascotState): MascotGlyphKind = when (state) {
+    MascotState.IDLE -> MascotGlyphKind.CIRCULAR_EYES
+    MascotState.SENDING -> MascotGlyphKind.HORIZONTAL_BARS
+    MascotState.REPLIED -> MascotGlyphKind.ARCHED_EYES
+    MascotState.ERROR -> MascotGlyphKind.EXCLAMATION
+}
+
+internal fun mascotBarWidthFraction(
+    barIndex: Int,
+    phase: Float,
+    animateContinuously: Boolean,
+): Float {
+    if (!animateContinuously) {
+        return when (barIndex) {
+            0 -> 0.92f
+            1 -> 0.72f
+            else -> 0.52f
+        }
+    }
+    val offset = (barIndex % 3) * (2.0 * PI / 3.0)
+    val wave = (sin(phase * 2.0 * PI - offset) + 1.0) / 2.0
+    return (0.45f + wave.toFloat() * 0.55f).coerceIn(0.45f, 1f)
 }
 
 /**

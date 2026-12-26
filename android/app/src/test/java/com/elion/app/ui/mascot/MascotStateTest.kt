@@ -495,6 +495,33 @@ class MascotStateTest {
         assertEquals(R.string.chat_status_error, mascotStatusStringRes(MascotState.ERROR))
     }
 
+    @Test
+    fun `mascotGlyphKind diferencia todos os quatro estados por forma`() {
+        val kinds = MascotState.entries.map(::mascotGlyphKind)
+        assertEquals(4, kinds.toSet().size)
+        assertEquals(MascotGlyphKind.CIRCULAR_EYES, mascotGlyphKind(MascotState.IDLE))
+        assertEquals(MascotGlyphKind.HORIZONTAL_BARS, mascotGlyphKind(MascotState.SENDING))
+        assertEquals(MascotGlyphKind.ARCHED_EYES, mascotGlyphKind(MascotState.REPLIED))
+        assertEquals(MascotGlyphKind.EXCLAMATION, mascotGlyphKind(MascotState.ERROR))
+    }
+
+    @Test
+    fun `mascotBarWidthFraction respeita modo estatico e limites de pulso`() {
+        val staticBars = (0..2).map { mascotBarWidthFraction(it, phase = 0.5f, animateContinuously = false) }
+        assertEquals(listOf(0.92f, 0.72f, 0.52f), staticBars)
+
+        val phases = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+        for (phase in phases) {
+            for (index in 0..2) {
+                val fraction = mascotBarWidthFraction(index, phase = phase, animateContinuously = true)
+                assertTrue("fraction=$fraction fora do intervalo [0.45, 1.0]", fraction in 0.45f..1f)
+            }
+        }
+        // Pulso varia entre barras no mesmo instante.
+        val animatedAtStart = (0..2).map { mascotBarWidthFraction(it, phase = 0f, animateContinuously = true) }
+        assertTrue(animatedAtStart.toSet().size > 1)
+    }
+
     private fun newViewModel(ioDispatcher: CoroutineDispatcher): ChatViewModel = ChatViewModel(
         api = api,
         deviceIdStorage = storage,
