@@ -12,7 +12,10 @@ import com.elion.app.protocol.ElionProtocol
 import com.elion.app.protocol.genericMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,7 +100,7 @@ class ChatViewModel(
             }
             val deviceId = loadDeviceIdLocked()
             if (deviceId == null) {
-                invalidateSessionLocked()
+                invalidateSessionLocked(expectedDeviceId = activeDeviceId)
                 return
             }
             val boundDeviceId = activeDeviceId
@@ -106,8 +109,9 @@ class ChatViewModel(
                 return
             }
             if (boundDeviceId != deviceId) {
-                // Divergência entre a sessão e o armazenamento: não chama a rede.
-                invalidateSessionLocked()
+                // Divergência entre a sessão e o armazenamento: bloqueia esta sessão
+                // sem apagar uma identidade mais nova já salva no armazenamento.
+                invalidateSessionLocked(expectedDeviceId = boundDeviceId)
                 return
             }
             val existing = pending
@@ -194,7 +198,7 @@ class ChatViewModel(
                 }
                 is ElionOutcome.Failure -> {
                     if (outcome.kind == ElionErrorKind.UNAUTHORIZED) {
-                        invalidateSessionLocked()
+                        invalidateSessionLocked(expectedDeviceId = attempt.deviceId)
                     } else {
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
@@ -207,28 +211,45 @@ class ChatViewModel(
         }
     }
 
-    private fun invalidateSessionLocked() {
+    private fun invalidateSessionLocked(expectedDeviceId: String?) {
         sessionBlocked = true
         rejectedEventGeneration = maxOf(rejectedEventGeneration, activeEventGeneration)
         generation++
         pending = null
+        val storageToken = try {
+            deviceIdStorage.beginInvalidation(expectedDeviceId)
+        } catch (_: Exception) {
+            // Falha ao registrar a invalidação no armazenamento: bloqueia esta sessão
+            // em memória sem vazar detalhes e sem chamar limpeza incondicional que
+            // pudesse sobrescrever uma sessão mais nova.
+            _uiState.value = ChatUiState(unauthenticated = true, invalidationPending = false)
+            return
+        }
+        if (storageToken == null) {
+            // Operação superada: outra sessão já está ativa ou sendo salva no armazenamento.
+            _uiState.value = ChatUiState(unauthenticated = true, invalidationPending = false)
+            return
+        }
         val token = ++invalidationToken
         _uiState.value = ChatUiState(unauthenticated = true, invalidationPending = true)
-        startInvalidationPersistenceLocked(token)
+        startInvalidationPersistenceLocked(token, storageToken)
     }
 
     /**
-     * Persiste a invalidação no dispatcher de IO. O bloqueio em memória já foi
-     * aplicado. Uma conclusão atrasada de tentativa antiga não altera o estado.
-     * Em cancelamento, invalidationPending só é liberado depois que a operação
-     * de IO termina de fato; assim uma gravação antiga não interfere no novo
-     * pareamento. O cancelamento continua sendo propagado no fim.
+     * Persiste a invalidação no dispatcher de IO. O bloqueio em memória (local e
+     * no armazenamento compartilhado) já foi aplicado antes do despacho.
+     * Usa [CoroutineStart.UNDISPATCHED] com [NonCancellable] para que um
+     * cancelamento do [viewModelScope] antes ou durante o IO não aborte a
+     * persistência. Uma conclusão atrasada não altera o estado e o cancelamento
+     * continua sendo propagado no fim.
      */
-    private fun startInvalidationPersistenceLocked(token: Long) {
-        viewModelScope.launch {
+    private fun startInvalidationPersistenceLocked(token: Long, storageToken: Long) {
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             var cancellation: CancellationException? = null
             try {
-                withContext(ioDispatcher) { deviceIdStorage.clear() }
+                withContext(NonCancellable + ioDispatcher) {
+                    deviceIdStorage.persistInvalidation(storageToken)
+                }
             } catch (cancelled: CancellationException) {
                 cancellation = cancelled
             } catch (_: Exception) {
@@ -242,6 +263,7 @@ class ChatViewModel(
                 }
             }
             cancellation?.let { throw it }
+            coroutineContext.ensureActive()
         }
     }
 

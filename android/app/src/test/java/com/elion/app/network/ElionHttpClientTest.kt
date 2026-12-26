@@ -2,6 +2,7 @@ package com.elion.app.network
 
 import android.content.SharedPreferences
 import com.elion.app.data.DeviceIdStore
+import com.elion.app.data.InvalidationPersistenceResult
 import com.elion.app.protocol.AuthChallenge
 import com.elion.app.protocol.ChatReply
 import com.elion.app.protocol.ElionErrorKind
@@ -634,6 +635,208 @@ class ElionHttpClientTest {
         assertEquals(deviceId, restarted.load())
     }
 
+    @Test
+    fun `reabertura apos beginInvalidation e antes do io nao reativa device id antigo e persistInvalidation atrasado retorna SUPERSEDED`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+
+        // Activity A registra a invalidação em memória antes de o IO adquirir ioLock.
+        val token = store.beginInvalidation(expectedDeviceId = deviceId)
+        assertNotNull(token)
+
+        // Activity B reabre compartilhando o mesmo DeviceIdStore: não reativa deviceId antigo.
+        assertNull(store.load())
+
+        // Activity B conclui novo pareamento antes de o IO da invalidação antiga rodar.
+        assertTrue(store.save(otherDeviceId))
+        assertEquals(otherDeviceId, store.load())
+
+        // IO atrasado da Activity A finalmente roda: é superado e não toca no disco nem na memória.
+        assertEquals(
+            InvalidationPersistenceResult.SUPERSEDED,
+            store.persistInvalidation(token!!),
+        )
+        assertEquals(otherDeviceId, store.load())
+        assertEquals(otherDeviceId, preferences.diskSnapshot()["device_id"])
+        assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+        assertEquals(otherDeviceId, DeviceIdStore(preferences.restart()).load())
+    }
+
+    @Test
+    fun `load nao bloqueia enquanto persistInvalidation aguarda commit lento em disco`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+
+        val token = store.beginInvalidation(expectedDeviceId = deviceId)
+        assertNotNull(token)
+
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        preferences.beforeCommit = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val result = executor.submit<InvalidationPersistenceResult> {
+                store.persistInvalidation(token!!)
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+            // Mesmo com ioLock preso no commit em disco, load() retorna imediatamente null.
+            assertNull(store.load())
+
+            release.countDown()
+            assertEquals(InvalidationPersistenceResult.PERSISTED, result.get(5, TimeUnit.SECONDS))
+            assertNull(DeviceIdStore(preferences.restart()).load())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `clear em andamento serializa save concorrente e preserva novo pareamento`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+
+        val clearEntered = CountDownLatch(1)
+        val releaseClear = CountDownLatch(1)
+        val saveStarted = CountDownLatch(1)
+        var firstCommit = true
+        preferences.beforeCommit = {
+            if (firstCommit) {
+                firstCommit = false
+                clearEntered.countDown()
+                releaseClear.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val clearExecutor = Executors.newSingleThreadExecutor()
+        val saveExecutor = Executors.newSingleThreadExecutor()
+        try {
+            val clearFuture = clearExecutor.submit<Boolean> { store.clear() }
+            assertTrue(clearEntered.await(5, TimeUnit.SECONDS))
+
+            val saveFuture = saveExecutor.submit<Boolean> {
+                saveStarted.countDown()
+                store.save(otherDeviceId)
+            }
+            assertTrue(saveStarted.await(5, TimeUnit.SECONDS))
+
+            releaseClear.countDown()
+            assertTrue(clearFuture.get(5, TimeUnit.SECONDS))
+            assertTrue(saveFuture.get(5, TimeUnit.SECONDS))
+            assertEquals(otherDeviceId, store.load())
+            assertEquals(otherDeviceId, preferences.diskSnapshot()["device_id"])
+            assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+            assertEquals(otherDeviceId, DeviceIdStore(preferences.restart()).load())
+        } finally {
+            releaseClear.countDown()
+            clearExecutor.shutdownNow()
+            saveExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `401 atrasado de sessao antiga nao inicia invalidacao quando novo device id esta salvo ou em andamento`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(otherDeviceId))
+
+        // Novo device_id já está salvo: 401 atrasado da sessão antiga é ignorado.
+        assertNull(store.beginInvalidation(expectedDeviceId = deviceId))
+        assertEquals(otherDeviceId, store.load())
+
+        // Também durante um save() em andamento de outro device_id.
+        val thirdDeviceId = "44444444-4444-4444-8444-444444444444"
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        preferences.beforeCommit = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val saveFuture = executor.submit<Boolean> { store.save(thirdDeviceId) }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+            // Durante o save em andamento, load() é fail-closed e 401 antigo não interfere.
+            assertNull(store.load())
+            assertNull(store.beginInvalidation(expectedDeviceId = deviceId))
+
+            release.countDown()
+            assertTrue(saveFuture.get(5, TimeUnit.SECONDS))
+            assertEquals(thirdDeviceId, store.load())
+            assertEquals(thirdDeviceId, preferences.diskSnapshot()["device_id"])
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `load concorrente com save ainda nao confirmado em disco retorna null`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+
+        val saveEntered = CountDownLatch(1)
+        val releaseSave = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+        var saveFuture: java.util.concurrent.Future<Boolean>? = null
+        preferences.beforeCommit = {
+            saveEntered.countDown()
+            releaseSave.await(5, TimeUnit.SECONDS)
+        }
+        preferences.beforeGetString = {
+            preferences.beforeGetString = null
+            // Após load() passar pela checagem inicial de stateLock, um save() concorrente
+            // inicia e coloca otherDeviceId na memória antes da confirmação em disco.
+            saveFuture = executor.submit<Boolean> { store.save(otherDeviceId) }
+            assertTrue(saveEntered.await(5, TimeUnit.SECONDS))
+            assertEquals(otherDeviceId, preferences.values["device_id"])
+            assertEquals(deviceId, preferences.diskSnapshot()["device_id"])
+        }
+        try {
+            // load() lê otherDeviceId não confirmado, mas a revalidação sob stateLock
+            // detecta mudança de versão/invalidatedInMemory e devolve null.
+            assertNull(store.load())
+
+            releaseSave.countDown()
+            assertTrue(saveFuture!!.get(5, TimeUnit.SECONDS))
+            assertEquals(otherDeviceId, store.load())
+            assertEquals(otherDeviceId, preferences.diskSnapshot()["device_id"])
+        } finally {
+            preferences.beforeGetString = null
+            releaseSave.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `401 atrasado entre confirmacao do commit e finalizacao de save nao compromete novo pareamento`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+
+        var staleInvalidationChecked = false
+        preferences.afterCommit = {
+            preferences.afterCommit = null
+            assertEquals(otherDeviceId, preferences.diskSnapshot()["device_id"])
+            assertNull(store.beginInvalidation(expectedDeviceId = deviceId))
+            staleInvalidationChecked = true
+        }
+
+        assertTrue(store.save(otherDeviceId))
+        assertTrue(staleInvalidationChecked)
+        assertEquals(otherDeviceId, store.load())
+        assertEquals(otherDeviceId, preferences.diskSnapshot()["device_id"])
+        assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+    }
+
     private fun requestIdOf(body: ByteArray): String {
         val text = String(body, Charsets.UTF_8)
         val prefix = "{\"request_id\":\""
@@ -839,6 +1042,10 @@ class ElionHttpClientTest {
         var failAll = false
         @Volatile
         var beforeCommit: (() -> Unit)? = null
+        @Volatile
+        var afterCommit: (() -> Unit)? = null
+        @Volatile
+        var beforeGetString: (() -> Unit)? = null
 
         fun failNextCommit() {
             commitResults.addLast(false)
@@ -854,8 +1061,10 @@ class ElionHttpClientTest {
 
         override fun getAll(): MutableMap<String, *> = HashMap(values)
 
-        override fun getString(key: String, defValue: String?): String? =
-            values[key] as? String ?: defValue
+        override fun getString(key: String, defValue: String?): String? {
+            beforeGetString?.invoke()
+            return values[key] as? String ?: defValue
+        }
 
         @Suppress("UNCHECKED_CAST")
         override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
@@ -938,6 +1147,7 @@ class ElionHttpClientTest {
                 preferences.disk.clear()
                 preferences.disk.putAll(preferences.values)
             }
+            preferences.afterCommit?.invoke()
             return success
         }
 

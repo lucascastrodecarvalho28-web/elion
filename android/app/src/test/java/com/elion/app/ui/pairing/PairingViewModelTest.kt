@@ -1,6 +1,7 @@
 package com.elion.app.ui.pairing
 
 import com.elion.app.data.DeviceIdStorage
+import com.elion.app.data.InvalidationPersistenceResult
 import com.elion.app.network.ElionPairingApi
 import com.elion.app.protocol.AuthChallenge
 import com.elion.app.protocol.ElionErrorKind
@@ -310,7 +311,19 @@ class PairingViewModelTest {
     }
 
     private class FakeDeviceIdStorage : DeviceIdStorage {
+        private val lock = Any()
+        private var version = 0L
+        private var invalidatedInMemory = false
         var stored: String? = null
+            set(value) {
+                synchronized(lock) {
+                    field = value
+                    if (value != null) {
+                        invalidatedInMemory = false
+                        version++
+                    }
+                }
+            }
         @Volatile
         var saveResult = true
         @Volatile
@@ -324,19 +337,47 @@ class PairingViewModelTest {
 
         override fun load(): String? {
             throwOnLoad?.let { throw it }
-            return stored
+            return synchronized(lock) {
+                if (invalidatedInMemory) null else stored
+            }
         }
 
         override fun save(deviceId: String): Boolean {
             saveCalls++
             throwOnSave?.let { throw it }
-            if (saveResult) stored = deviceId
-            return saveResult
+            return synchronized(lock) {
+                version++
+                if (saveResult) {
+                    stored = deviceId
+                    invalidatedInMemory = false
+                } else {
+                    invalidatedInMemory = true
+                }
+                saveResult
+            }
+        }
+
+        override fun beginInvalidation(expectedDeviceId: String?): Long? = synchronized(lock) {
+            if (expectedDeviceId != null && !invalidatedInMemory && stored != null && stored != expectedDeviceId) {
+                return null
+            }
+            invalidatedInMemory = true
+            ++version
+        }
+
+        override fun persistInvalidation(token: Long): InvalidationPersistenceResult = synchronized(lock) {
+            if (token != version) return InvalidationPersistenceResult.SUPERSEDED
+            if (clearResult) {
+                stored = null
+                InvalidationPersistenceResult.PERSISTED
+            } else {
+                InvalidationPersistenceResult.FAILED
+            }
         }
 
         override fun clear(): Boolean {
-            if (clearResult) stored = null
-            return clearResult
+            val token = beginInvalidation(null) ?: return false
+            return persistInvalidation(token) == InvalidationPersistenceResult.PERSISTED
         }
     }
 }

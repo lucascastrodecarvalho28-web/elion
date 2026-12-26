@@ -15,12 +15,7 @@ import com.elion.app.ui.pairing.PairingViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val deviceIdStore = DeviceIdStore(this)
-        val deviceIdStorage = object : DeviceIdStorage {
-            override fun load(): String? = deviceIdStore.load()
-            override fun save(deviceId: String): Boolean = deviceIdStore.save(deviceId)
-            override fun clear(): Boolean = deviceIdStore.clear()
-        }
+        val deviceIdStorage: DeviceIdStorage = DeviceIdStore.shared(this)
         val client = ElionHttpClient(signer = AndroidKeyStoreSigner())
         setContent {
             val pairingViewModel: PairingViewModel = viewModel(
