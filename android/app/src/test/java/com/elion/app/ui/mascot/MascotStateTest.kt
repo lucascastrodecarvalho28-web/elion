@@ -1,5 +1,6 @@
 package com.elion.app.ui.mascot
 
+import com.elion.app.R
 import com.elion.app.data.DeviceIdStorage
 import com.elion.app.data.InvalidationPersistenceResult
 import com.elion.app.network.ElionChatApi
@@ -10,6 +11,9 @@ import com.elion.app.protocol.genericMessage
 import com.elion.app.ui.chat.ChatMessage
 import com.elion.app.ui.chat.ChatUiState
 import com.elion.app.ui.chat.ChatViewModel
+import com.elion.app.ui.chat.isListNearBottom
+import com.elion.app.ui.chat.mascotStatusStringRes
+import com.elion.app.ui.chat.shouldAutoScrollOnNewMessages
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -334,6 +338,161 @@ class MascotStateTest {
         assertEquals(MascotState.REPLIED, deriveMascotState(viewModel.uiState.value))
         assertEquals(2, api.calls.size)
         assertEquals(api.calls[0].requestId, api.calls[1].requestId)
+    }
+
+    @Test
+    fun `shouldAutoScrollOnNewMessages respeita lote consecutivo leitura antiga restauracao e limpeza`() {
+        val baseMessages = listOf(
+            ChatMessage(id = 1L, text = "oi", fromUser = true),
+            ChatMessage(id = 2L, text = "ola", fromUser = false),
+        )
+        val withAssistantReply = baseMessages + ChatMessage(id = 3L, text = "resposta", fromUser = false)
+        val withUserMessage = baseMessages + ChatMessage(id = 3L, text = "nova", fromUser = true)
+        val withUserAndFastReply = baseMessages + listOf(
+            ChatMessage(id = 3L, text = "nova", fromUser = true),
+            ChatMessage(id = 4L, text = "resposta rapida", fromUser = false),
+        )
+        val withTwoAssistantReplies = baseMessages + listOf(
+            ChatMessage(id = 3L, text = "parte 1", fromUser = false),
+            ChatMessage(id = 4L, text = "parte 2", fromUser = false),
+        )
+
+        // Resposta do assistente perto do fim: rola.
+        assertTrue(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 2,
+                messages = withAssistantReply,
+                wasNearBottom = true,
+            ),
+        )
+        // Resposta do assistente enquanto lê mensagens antigas: não rola.
+        assertFalse(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 2,
+                messages = withAssistantReply,
+                wasNearBottom = false,
+            ),
+        )
+        // Envio do usuário enquanto lê mensagens antigas: rola.
+        assertTrue(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 2,
+                messages = withUserMessage,
+                wasNearBottom = false,
+            ),
+        )
+        // Mensagem do usuário e resposta rápida no mesmo lote (B6.2-01/B6.2-02): rola.
+        assertTrue(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 2,
+                messages = withUserAndFastReply,
+                wasNearBottom = false,
+            ),
+        )
+        // Somente respostas consecutivas do assistente enquanto lê antigas: não rola.
+        assertFalse(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 2,
+                messages = withTwoAssistantReplies,
+                wasNearBottom = false,
+            ),
+        )
+        // Contagem igual (restauração de posição, digitação ou loading): não rola.
+        assertFalse(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 3,
+                messages = withUserMessage,
+                wasNearBottom = true,
+            ),
+        )
+        // Limpeza da sessão ou redução da lista: não rola.
+        assertFalse(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 3,
+                messages = emptyList(),
+                wasNearBottom = true,
+            ),
+        )
+        assertFalse(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = 4,
+                messages = baseMessages,
+                wasNearBottom = true,
+            ),
+        )
+        // Limite negativo de previousMessageCount: seguro (coerceIn) e identifica mensagem do usuário.
+        assertTrue(
+            shouldAutoScrollOnNewMessages(
+                previousMessageCount = -1,
+                messages = withAssistantReply,
+                wasNearBottom = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `isListNearBottom trata lista vazia e mensagem longa corretamente`() {
+        assertTrue(
+            isListNearBottom(
+                totalItemsCount = 0,
+                lastVisibleIndex = -1,
+                lastVisibleEndOffset = 0,
+                viewportEndOffset = 800,
+                canScrollForward = false,
+                bottomThresholdPx = 100,
+            ),
+        )
+        assertTrue(
+            isListNearBottom(
+                totalItemsCount = 5,
+                lastVisibleIndex = 4,
+                lastVisibleEndOffset = 790,
+                viewportEndOffset = 800,
+                canScrollForward = false,
+                bottomThresholdPx = 100,
+            ),
+        )
+        // Usuário lendo mensagens antigas (não vê o último item).
+        assertFalse(
+            isListNearBottom(
+                totalItemsCount = 10,
+                lastVisibleIndex = 6,
+                lastVisibleEndOffset = 800,
+                viewportEndOffset = 800,
+                canScrollForward = true,
+                bottomThresholdPx = 100,
+            ),
+        )
+        // Última mensagem longa com usuário no topo dela: não está perto do fim.
+        assertFalse(
+            isListNearBottom(
+                totalItemsCount = 5,
+                lastVisibleIndex = 4,
+                lastVisibleEndOffset = 1400,
+                viewportEndOffset = 800,
+                canScrollForward = true,
+                bottomThresholdPx = 100,
+            ),
+        )
+        // Última mensagem longa dentro da tolerância final: está perto do fim.
+        assertTrue(
+            isListNearBottom(
+                totalItemsCount = 5,
+                lastVisibleIndex = 4,
+                lastVisibleEndOffset = 880,
+                viewportEndOffset = 800,
+                canScrollForward = true,
+                bottomThresholdPx = 100,
+            ),
+        )
+    }
+
+    @Test
+    fun `mascotStatusStringRes mapeia todos os quatro estados reais`() {
+        assertEquals(R.string.chat_status_idle, mascotStatusStringRes(MascotState.IDLE))
+        assertEquals(R.string.chat_status_sending, mascotStatusStringRes(MascotState.SENDING))
+        assertEquals(R.string.chat_status_replied, mascotStatusStringRes(MascotState.REPLIED))
+        assertEquals(R.string.chat_status_error, mascotStatusStringRes(MascotState.ERROR))
     }
 
     private fun newViewModel(ioDispatcher: CoroutineDispatcher): ChatViewModel = ChatViewModel(

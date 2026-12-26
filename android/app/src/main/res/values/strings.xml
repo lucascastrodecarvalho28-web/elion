@@ -7,10 +7,18 @@
     <string name="pairing_code_placeholder">XXXX-XXXX-XXXX-XXXX</string>
     <string name="pairing_submit_button">Parear</string>
     <string name="pairing_loading_description">Pareando aparelho</string>
-    <string name="chat_title">Chat</string>
+    <string name="chat_title">Elion</string>
     <string name="chat_paired_message">Aparelho pareado.</string>
+    <string name="chat_empty_message">Envie uma mensagem para começar a conversa.</string>
     <string name="chat_input_label">Mensagem</string>
     <string name="chat_send_button">Enviar</string>
     <string name="chat_resend_button">Reenviar</string>
     <string name="chat_loading_description">Enviando mensagem</string>
+    <string name="chat_sender_user">Você</string>
+    <string name="chat_sender_assistant">Elion</string>
+    <string name="chat_status_idle">Aguardando</string>
+    <string name="chat_status_sending">Enviando mensagem...</string>
+    <string name="chat_status_replied">Resposta recebida</string>
+    <string name="chat_status_error">Não foi possível concluir o envio</string>
+    <string name="chat_message_accessibility">%1$s: %2$s</string>
 </resources>
