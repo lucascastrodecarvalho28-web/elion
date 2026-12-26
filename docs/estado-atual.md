@@ -1,9 +1,11 @@
 # Estado Atual do ELION
 
-**Versão:** 0.12
-**Atualização em 25/12/2026**
+**Versão:** 0.13
+**Atualização em 26/12/2026**
 
-**Atualização de 25/12/2026 (pós-B.5).** O bloco B do app Android concluiu a B.5 pelo PR #58, mesclado na `main` no commit de merge `e3d45a1`. A `main` está em `e3d45a1`. Os workflows Python e Android pós-merge passaram: o workflow Python registrou 1.204 testes aprovados, 30 ignorados, zero falhas e zero erros de coleta; o workflow Android aprovou os testes JVM, a compilação do APK debug e a publicação do artefato. A validação operacional em aparelho real continua pendente. A limitação de invalidação local durável está registrada nas seções 2.9 e 6. A seção 2.9 registra o bloco B e a seção 8 apresenta a fila.
+**Atualização de 26/12/2026 (pós-PR #60).** A correção de invalidação local durável e coordenada da sessão Android foi concluída pelo PR #60, mesclado na `main` no commit de merge `9bbf1d1` (`9bbf1d131389ad3e93f87d3f94887c11457fe7ca`), com a branch `fix/android-session-invalidation` excluída (local e remota). A `main` está em `9bbf1d1`. Os workflows Python (`51936504719`) e Android (`51936504730`) pós-merge passaram: o workflow Python registrou `1.204` testes aprovados, `30` ignorados, zero falhas e zero erros de coleta (`1204 passed, 30 skipped in 11.40s`); o workflow Android aprovou os testes JVM (`testDebugUnitTest`), a compilação do APK debug (`assembleDebug`) e a publicação do artefato `elion-debug-apk`. A validação operacional em aparelho real continua sendo a próxima pendência prioritária. Não há garantia absoluta de invalidação durável em disco sob encerramento abrupto ou falha total de escrita; as garantias e limitações residuais estão nas seções 2.9 e 6. Não há plano formal aprovado de B.6. A seção 2.9 registra o bloco B e a seção 8 apresenta a fila.
+
+**Histórico de 25/12/2026 (pós-B.5).** O bloco B do app Android concluiu a B.5 pelo PR #58, mesclado na `main` no commit de merge `e3d45a1`. A `main` está em `e3d45a1`. Os workflows Python e Android pós-merge passaram: o workflow Python registrou 1.204 testes aprovados, 30 ignorados, zero falhas e zero erros de coleta; o workflow Android aprovou os testes JVM, a compilação do APK debug e a publicação do artefato. A validação operacional em aparelho real continua pendente. A limitação de invalidação local durável está registrada nas seções 2.9 e 6. A seção 2.9 registra o bloco B e a seção 8 apresenta a fila.
 
 **Status.** A ponte do app Android concluiu a A.4 (até a A.4.4) em `44fb3b4`, a A.5.1 na `main` em `b36e094`, a A.5.2 pelo PR #48 na `main` em `d0017ee` e a A.6 pelo PR #50 na `main` em `14f618b`. O bloco A da ponte está fechado. A seção 2.8 registra o fechamento e a seção 8 apresenta a fila.
 
@@ -180,6 +182,8 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
+- Suíte completa sem banco pós-merge do PR #60 (correção de invalidação local da sessão Android), na `main` em `9bbf1d1`, em 26/12/2026, executada no GitHub Actions pelo workflow Python (`51936504719`): 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta (`1204 passed, 30 skipped in 11.40s`). A execução não configurou as URLs dos bancos de laboratório; os 30 testes ignorados não contam como aprovados e não representam validação operacional.
+- Workflow Android pós-merge do PR #60, no commit `9bbf1d1`, em 26/12/2026 (`51936504730`): testes JVM Android (`testDebugUnitTest`), compilação do APK debug (`assembleDebug`) e publicação do artefato `elion-debug-apk` aprovados no GitHub Actions. É validação automatizada com dublês (`FakeSharedPreferences`); a validação operacional em aparelho real está pendente.
 - Suíte completa sem banco pós-merge da B.5, na `main` em `e3d45a1`, em 25/12/2026, executada no GitHub Actions pelo workflow Python: 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta. A execução não configurou as URLs dos bancos de laboratório; os 30 testes ignorados não contam como aprovados e não representam validação operacional.
 - Workflow Android pós-merge da B.5, no commit `e3d45a1`, em 25/12/2026: testes JVM Android (`testDebugUnitTest`), compilação do APK debug (`assembleDebug`) e publicação do artefato `elion-debug-apk` aprovados no GitHub Actions. É validação automatizada; a validação operacional em aparelho real está pendente.
 - Suíte completa sem banco após a B.4, na `main` em `8a1c3fa`, com 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta em 25/12/2026, executada no GitHub Actions pelo workflow Python do PR #56. A execução não configurou as URLs dos bancos de laboratório; os 30 testes ignorados não contam como aprovados e não representam validação operacional.
@@ -287,6 +291,7 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 | B.3 | #54 | `c28a94f` | Chave ECDSA P-256 no AndroidKeyStore, cliente HTTP local da ponte e `DeviceIdStore` com apenas o `device_id`. |
 | B.4 | #55 | `8a1c3fa` | Fluxo e tela de pareamento, `ChatScreen` mínimo como destino, `ElionApp`, testes JVM do ViewModel e duas dependências novas. |
 | B.5 | #58 | `e3d45a1` | Chat autenticado com idempotência, reenvio explícito, proteção contra submissões simultâneas e isolamento de sessões. |
+| B.5 (correção) | #60 | `9bbf1d1` | Invalidação local durável e coordenada da sessão Android entre Activities, com `DeviceIdStore` compartilhado e proteção contra 401 atrasado. |
 
 - O PR #55 teve dois commits antes do merge: `3f41954` (implementação) e `1b11d8a` (merge da `main` na branch `feat/android-pairing-b4`, sem rebase e sem force push). O diff em relação à `main` ficou restrito aos 12 arquivos da B.4, com 645 inserções e 15 exclusões.
 - **CI Python (PR #56, `5536cb5`).** O workflow `.github/workflows/python.yml` instala as dependências e roda `python -m pytest` em push e pull request, com Python 3.14, permissões mínimas (`contents: read`) e sem segredos, bancos ou serviços reais.
@@ -298,12 +303,26 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - **Escopo final da B.5.** 10 arquivos: `MainActivity.kt`, `ElionChatApi.kt`, `ElionHttpClient.kt`, `ElionApp.kt`, `ChatScreen.kt`, `ChatViewModel.kt`, `PairingViewModel.kt`, `strings.xml`, `ElionHttpClientTest.kt` e `ChatViewModelTest.kt`. 1.310 inserções e 17 exclusões. Sem novas dependências. Backend Python, protocolo e `DeviceIdStore` inalterados.
 - **Chat autenticado e idempotência.** Cada mensagem usa um `request_id`; o reenvio explícito preserva `request_id` e bytes; o botão Enviar preserva o `request_id` quando o texto corresponde à mesma mensagem pendente, e uma mensagem nova ou editada recebe outro `request_id`; não há reenvio automático.
 - **Proteção contra submissões simultâneas.** A seleção do pendente e a admissão do envio são atômicas; submissões concorrentes geram uma única chamada à API.
-- **Isolamento de sessões.** No 401, a tentativa de limpeza do armazenamento (`deviceIdStorage.clear()`) é separada do bloqueio efetivo da sessão em memória: mesmo se `clear()` falhar, a sessão em memória fica bloqueada, o estado é descartado e `resetSession()` não libera o envio; exceções de `clear()` e de `load()` não vazam detalhe. A sessão invalidada permanece bloqueada até um novo pareamento com sucesso. A sessão de chat é vinculada ao `device_id` e à geração do pareamento: a ativação repetida da mesma sessão é idempotente, evento antigo não reativa sessão invalidada, a mesma geração com outro `device_id` é rejeitada, divergência entre a sessão e o armazenamento bloqueia o envio sem chamar a API, e o envio antes da ativação da sessão não chama a API.
+- **Isolamento de sessões (histórico do PR #58).** No 401, a tentativa de limpeza do armazenamento (`deviceIdStorage.clear()`) é separada do bloqueio efetivo da sessão em memória: mesmo se `clear()` falhar, a sessão em memória fica bloqueada, o estado é descartado e `resetSession()` não libera o envio; exceções de `clear()` e de `load()` não vazam detalhe. A sessão invalidada permanece bloqueada até um novo pareamento com sucesso. A sessão de chat é vinculada ao `device_id` e à geração do pareamento: a ativação repetida da mesma sessão é idempotente, evento antigo não reativa sessão invalidada, a mesma geração com outro `device_id` é rejeitada, divergência entre a sessão e o armazenamento bloqueia o envio sem chamar a API, e o envio antes da ativação da sessão não chama a API.
 - **Validação automatizada da B.5 (HEAD `abe3184`).** Workflow Python verde em push e pull request; workflow Android verde, com testes JVM Android, compilação do APK debug e publicação do APK debug aprovados. A validação foi no GitHub Actions, com dublês e sem serviços reais.
-- **Limitação pendente de invalidação local durável.** Se `deviceIdStorage.clear()` falhar no 401 e o aplicativo for reiniciado, o identificador antigo poderá ser recarregado e o chat poderá aparecer. O servidor continua exigindo autenticação, mas outro 401 não é garantido para todas as causas da falha anterior. A invalidação local durável permanece pendente e exigiria alterar `DeviceIdStore`.
+- **Limitação pendente de invalidação local durável (histórico da B.5).** Na entrega do PR #58, se `deviceIdStorage.clear()` falhasse no 401 e o aplicativo fosse reiniciado, o identificador antigo poderia ser recarregado e o chat poderia aparecer. Esse ponto foi tratado pelo PR #60, mantendo as limitações residuais descritas abaixo e na seção 6.
 - **Validação operacional em aparelho real: pendente.** Não houve instalação do APK em aparelho real, pareamento contra o servidor real nem uso do chat em aparelho real. A validação automatizada não prova esses comportamentos.
 - **Limpeza pós-merge da B.5.** A branch `feat/android-chat-b5` foi excluída, local e remota, depois do merge confirmado do PR #58.
-- **Próxima etapa.** Não há plano formal aprovado de B.6. A fila histórica de 19/12/2026 previa, depois do chat, chat mínimo com mascote e, depois, voz; qualquer etapa nova depende de autorização do Lucas.
+- **Correção de invalidação local da sessão Android (PR #60).** Histórico de commits antes do merge: `aeb27f3`, `6ca28b7`, `f5a73c2` e `2b5615f` (sem amend, rebase ou force push). Merge pelo GitHub em 26/12/2026 no commit de merge `9bbf1d1` (`9bbf1d131389ad3e93f87d3f94887c11457fe7ca`).
+- **Escopo final do PR #60.** 9 arquivos (`+1149 / -65`): `MainActivity.kt`, `DeviceIdStorage.kt`, `DeviceIdStore.kt`, `ElionApp.kt`, `ChatViewModel.kt`, `PairingViewModel.kt`, `ElionHttpClientTest.kt`, `ChatViewModelTest.kt` e `PairingViewModelTest.kt`. Sem novas dependências e sem alterações em backend Python, protocolo ou workflows.
+- **Garantias implementadas no PR #60.**
+  - `DeviceIdStore` compartilhado por processo (`shared(context)`), com marca `session_invalidated`, `commit()` síncrono sob `ioLock` e fallback da marca quando o primeiro `commit()` falha.
+  - `stateLock` exclusivo para estado em memória (`uncertain`, `invalidatedInMemory`, `version`, `inFlightSaveDeviceId`), sem gravações em disco sob `stateLock`.
+  - `DeviceIdStorage` com contrato explícito `InvalidationPersistenceResult` (`PERSISTED`, `SUPERSEDED`, `FAILED`) e sem implementações padrão; `uncertain` só é limpo por `save()` bem-sucedido e não superado.
+  - `load()` revalida versão e estado de confiança após a leitura das preferências (SI-05), descartando leituras concorrentes a um `save()` ainda não confirmado em disco.
+  - `save()` mantém `inFlightSaveDeviceId` até a finalização atômica sob `stateLock` (SI-06), com limpeza fail-closed em `finally` caso a finalização não conclua.
+  - `ChatViewModel` chama `beginInvalidation(expectedDeviceId)` sincronamente antes do despacho de IO e persiste com `CoroutineStart.UNDISPATCHED` e `NonCancellable + ioDispatcher`, preservando a propagação de `CancellationException` e mantendo `resetSession()`/`onSessionPaired()` bloqueados enquanto `invalidationPending == true`.
+  - Quando `beginInvalidation()` lança exceção, há **bloqueio apenas em memória** no `ChatViewModel` (`unauthenticated = true, invalidationPending = false`), sem despacho de persistência incondicional no armazenamento (para evitar sobrescrever uma sessão mais nova sem registro prévio); quando retorna `null` (operação superada), o mesmo bloqueio em memória preserva a nova sessão no armazenamento.
+  - `PairingViewModel` não ativa a sessão se `save()` falhar ou lançar exceção, exibindo apenas mensagem estática.
+- **Validação automatizada do PR #60.** Pré-merge no SHA `2b5615f`: quatro runs verdes (`Python tests` `51935625290` / `51935618928` e `Android debug APK` `51935625349` / `51935618958`). Pós-merge na `main` em `9bbf1d1`: `Python tests` (`51936504719`) com `1.204` aprovados, `30` ignorados, zero falhas e zero erros de coleta (`1204 passed, 30 skipped in 11.40s`); `Android debug APK` (`51936504730`) com testes JVM, compilação do APK debug e publicação do artefato `elion-debug-apk` aprovados.
+- **Limitações residuais do PR #60.** Não há garantia absoluta de invalidação durável em disco: encerramento abrupto do processo antes da confirmação do `commit()` ou falha total de escrita no armazenamento podem manter o `device_id` anterior após reinício, sem garantia de novo 401 do servidor (salvo quando o aparelho foi revogado no servidor). A proteção contra 401 atrasado entre Activities distintas pressupõe unicidade de `device_id` por pareamento (hoje garantida por `uuid4()` em `auth_storage.py`, mas não formalizada no contrato escrito). Detalhes completos na seção 6.
+- **Limpeza pós-merge do PR #60.** A branch `fix/android-session-invalidation` foi excluída, local e remota, sem força, após o merge confirmado do PR #60.
+- **Próxima etapa.** A **validação operacional em aparelho real** permanece como pendência prioritária. Não há plano formal aprovado de B.6; a fila histórica de 19/12/2026 previa, depois do chat, chat mínimo com mascote e, depois, voz; qualquer etapa nova depende de autorização do Lucas.
 
 ## 3. Arquivos relevantes
 - AGENTS.md
@@ -374,8 +393,13 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - Os testes de integração separam operações administrativas de preparação e limpeza, realizadas por `ELION_OPERATIONAL_TEST_ADMIN_URL`, das operações executadas pelo repositório.
 - A validação local confirmou persistência, recuperação, versionamento, reutilização de fontes, isolamento entre proprietários, bloqueio de DELETE, bloqueio de transferência de propriedade e TLS ativo.
 - A role `elion_test_admin` e sua capacidade de bypass de RLS são exclusivas do laboratório de testes e não devem ser utilizadas pela aplicação.
-- O app Android (bloco B) tem validação automatizada na nuvem, com testes JVM e compilação do APK debug. A validação operacional em aparelho real, incluindo instalação, pareamento contra o servidor real e uso do chat, continua pendente.
-- A B.5 foi implementada pelo PR #58, na `main` em `e3d45a1`. A limitação de invalidação local durável permanece: se `deviceIdStorage.clear()` falhar e o app reiniciar, o `device_id` antigo poderá ser recarregado; o servidor continua exigindo autenticação, mas outro 401 não é garantido para todas as causas da falha anterior.
+- O app Android (bloco B) tem validação automatizada na nuvem, com testes JVM e compilação do APK debug. A **validação operacional em aparelho real** (instalação, pareamento contra o servidor real, uso do chat e comportamento real de `SharedPreferencesImpl`) é a **pendência prioritária**.
+- A B.5 foi implementada pelo PR #58 (`e3d45a1`) e a invalidação local durável e coordenada da sessão Android foi tratada pelo PR #60 (`9bbf1d1`). Permanecem as seguintes **limitações residuais** (não há garantia absoluta de invalidação durável):
+  - Encerramento abrupto do processo antes da confirmação do `commit()` em disco ou falha total de escrita no armazenamento podem manter o `device_id` anterior em disco após reinício, **sem garantia de novo 401 do servidor** (salvo quando o aparelho foi revogado no servidor).
+  - A proteção contra `401` atrasado entre Activities distintas no mesmo processo pressupõe unicidade de `device_id` por pareamento (garantida hoje por `uuid4()` em `auth_storage.py`, mas não formalizada como cláusula normativa em `docs/contrato-ponte-android.md`).
+  - Os testes unitários Android executam em JVM com `FakeSharedPreferences`, não substituindo validação em aparelho/emulador Android real nem testes operacionais com serviços/bancos reais.
+  - Em falha de `save()` após `201 Created` em `/auth/pair`, a sessão não é ativada localmente e eventual `device_id` órfão pode ser revogado via `main_pairing.py`.
+  - Quando `beginInvalidation()` lança exceção, há **bloqueio apenas em memória** no `ChatViewModel`, sem persistência incondicional no armazenamento (para evitar sobrescrever uma sessão mais nova sem registro prévio).
 - Não há plano formal aprovado de B.6; a fila histórica de 19/12/2026 previa chat mínimo com mascote e, depois, voz.
 **Registros históricos da auditoria de 05/12/2026:**
 - A necessidade das permissões de auditoria continua em análise no laboratório.
@@ -395,11 +419,15 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 
 ## 7. Qualidade e validação
 
-**Última execução completa.** A suíte sem banco registrou 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta em 25/12/2026, na `main` em `e3d45a1`, após o merge do PR #58 (B.5), executada no GitHub Actions pelo workflow Python. A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+**Última execução completa.** A suíte sem banco registrou 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta (`1204 passed, 30 skipped in 11.40s`) em 26/12/2026, na `main` em `9bbf1d1`, após o merge do PR #60, executada no GitHub Actions pelo workflow Python (`51936504719`). A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+
+**Execução anterior (25/12/2026, pós-B.5).** A suíte sem banco registrou 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta em 25/12/2026, na `main` em `e3d45a1`, após o merge do PR #58 (B.5), executada no GitHub Actions pelo workflow Python. A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
 
 **Execução anterior (25/12/2026, pós-B.4).** A suíte sem banco registrou 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta em 25/12/2026, na `main` em `8a1c3fa`, após o PR #55, executada no GitHub Actions pelo workflow Python do PR #56. A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
 
-**Validação Android em 25/12/2026.** No commit `e3d45a1`, na `main` após o merge do PR #58 (B.5), o workflow Android aprovou os testes JVM Android (`testDebugUnitTest`), a compilação do APK debug (`assembleDebug`) e a publicação do artefato `elion-debug-apk` no GitHub Actions. O workflow Python também passou no mesmo commit. Essa é validação automatizada; a validação operacional em aparelho real está pendente.
+**Validação Android em 26/12/2026 (pós-PR #60).** No commit `9bbf1d1`, na `main` após o merge do PR #60, o workflow Android (`51936504730`) aprovou os testes JVM Android (`testDebugUnitTest`), a compilação do APK debug (`assembleDebug`) e a publicação do artefato `elion-debug-apk` no GitHub Actions. O workflow Python (`51936504719`) também passou no mesmo commit. Essa é validação automatizada com dublês (`FakeSharedPreferences`); a validação operacional em aparelho real é a pendência prioritária.
+
+**Validação Android anterior (25/12/2026, B.5).** No commit `e3d45a1`, na `main` após o merge do PR #58 (B.5), o workflow Android aprovou os testes JVM Android (`testDebugUnitTest`), a compilação do APK debug (`assembleDebug`) e a publicação do artefato `elion-debug-apk` no GitHub Actions. O workflow Python também passou no mesmo commit. Essa é validação automatizada; a validação operacional em aparelho real está pendente.
 
 **Validação Android anterior (25/12/2026, B.4).** No commit `1b11d8a`, os testes JVM Android (`testDebugUnitTest`), a compilação do APK debug (`assembleDebug`) e a publicação do artefato `elion-debug-apk` foram aprovados no GitHub Actions.
 
@@ -499,7 +527,16 @@ Os testes automatizados não substituem validações de serviços externos, audi
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
 
-**Fila em 25/12/2026 (pós-B.5)**
+**Fila em 26/12/2026 (pós-PR #60)**
+
+- Bloco B concluído até a B.5 com correção de invalidação local da sessão Android: B.1 (PR #52, `8c80bc8`), B.2 (PR #53, `92ca99a`), B.3 (PR #54, `c28a94f`), B.4 (PR #55, `8a1c3fa`), B.5 (PR #58, `e3d45a1`) e correção da invalidação local (PR #60, merge commit `9bbf1d1`). A `main` está em `9bbf1d1`.
+- Branch `fix/android-session-invalidation` excluída (local e remota, sem força) após o merge confirmado do PR #60.
+- **Próxima pendência prioritária:** validação operacional em aparelho real (instalação do APK, pareamento contra o servidor real, uso do chat e comportamento real de `SharedPreferencesImpl`).
+- Limitações residuais do PR #60 (sem garantia absoluta de invalidação durável em disco e demais pontos) registradas na seção 6.
+- Não há plano formal aprovado de B.6; a definição e o Plan dependem de autorização do Lucas. Nada de B.6, mascote ou voz está implementado.
+- Demais itens da fila anterior permanecem como estavam.
+
+**Histórico da fila em 25/12/2026 (pós-B.5)**
 
 - Bloco B concluído até a B.5: B.1 (PR #52, `8c80bc8`), B.2 (PR #53, `92ca99a`), B.3 (PR #54, `c28a94f`), B.4 (PR #55, `8a1c3fa`) e B.5 (PR #58, merge commit `e3d45a1`). A `main` está em `e3d45a1`.
 - Branch `feat/android-chat-b5` excluída após o merge confirmado do PR #58.
