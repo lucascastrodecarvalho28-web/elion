@@ -22,8 +22,8 @@ fun ElionApp(
     val pairingState by pairingViewModel.uiState.collectAsState()
     val chatState by chatViewModel.uiState.collectAsState()
 
-    LaunchedEffect(chatState.unauthenticated) {
-        if (chatState.unauthenticated) {
+    LaunchedEffect(chatState.unauthenticated, chatState.invalidationPending) {
+        if (chatState.unauthenticated && !chatState.invalidationPending) {
             pairingViewModel.onSessionCleared()
             chatViewModel.resetSession()
         }

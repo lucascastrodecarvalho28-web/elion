@@ -12,7 +12,10 @@ import com.elion.app.protocol.ElionProtocol
 import com.elion.app.protocol.genericMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +36,7 @@ data class ChatUiState(
     val errorMessage: String? = null,
     val canResend: Boolean = false,
     val unauthenticated: Boolean = false,
+    val invalidationPending: Boolean = false,
 )
 
 /**
@@ -67,6 +71,7 @@ class ChatViewModel(
     private var activeDeviceId: String? = null
     private var activeEventGeneration = Long.MIN_VALUE
     private var rejectedEventGeneration = Long.MIN_VALUE
+    private var invalidationToken = 0L
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -95,7 +100,7 @@ class ChatViewModel(
             }
             val deviceId = loadDeviceIdLocked()
             if (deviceId == null) {
-                invalidateSessionLocked()
+                invalidateSessionLocked(expectedDeviceId = activeDeviceId)
                 return
             }
             val boundDeviceId = activeDeviceId
@@ -104,8 +109,9 @@ class ChatViewModel(
                 return
             }
             if (boundDeviceId != deviceId) {
-                // Divergência entre a sessão e o armazenamento: não chama a rede.
-                invalidateSessionLocked()
+                // Divergência entre a sessão e o armazenamento: bloqueia esta sessão
+                // sem apagar uma identidade mais nova já salva no armazenamento.
+                invalidateSessionLocked(expectedDeviceId = boundDeviceId)
                 return
             }
             val existing = pending
@@ -192,7 +198,7 @@ class ChatViewModel(
                 }
                 is ElionOutcome.Failure -> {
                     if (outcome.kind == ElionErrorKind.UNAUTHORIZED) {
-                        invalidateSessionLocked()
+                        invalidateSessionLocked(expectedDeviceId = attempt.deviceId)
                     } else {
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
@@ -205,22 +211,69 @@ class ChatViewModel(
         }
     }
 
-    private fun invalidateSessionLocked() {
-        try {
-            deviceIdStorage.clear()
-        } catch (_: Exception) {
-            // Falha na limpeza não devolve a sessão: o app volta ao pareamento sem detalhes.
-        }
+    private fun invalidateSessionLocked(expectedDeviceId: String?) {
         sessionBlocked = true
         rejectedEventGeneration = maxOf(rejectedEventGeneration, activeEventGeneration)
         generation++
         pending = null
-        _uiState.value = ChatUiState(unauthenticated = true)
+        val storageToken = try {
+            deviceIdStorage.beginInvalidation(expectedDeviceId)
+        } catch (_: Exception) {
+            // Falha ao registrar a invalidação no armazenamento: bloqueia esta sessão
+            // em memória sem vazar detalhes e sem chamar limpeza incondicional que
+            // pudesse sobrescrever uma sessão mais nova.
+            _uiState.value = ChatUiState(unauthenticated = true, invalidationPending = false)
+            return
+        }
+        if (storageToken == null) {
+            // Operação superada: outra sessão já está ativa ou sendo salva no armazenamento.
+            _uiState.value = ChatUiState(unauthenticated = true, invalidationPending = false)
+            return
+        }
+        val token = ++invalidationToken
+        _uiState.value = ChatUiState(unauthenticated = true, invalidationPending = true)
+        startInvalidationPersistenceLocked(token, storageToken)
     }
 
-    /** Limpa todo o estado visual. Não libera a sessão: o envio segue bloqueado até [onSessionPaired]. */
+    /**
+     * Persiste a invalidação no dispatcher de IO. O bloqueio em memória (local e
+     * no armazenamento compartilhado) já foi aplicado antes do despacho.
+     * Usa [CoroutineStart.UNDISPATCHED] com [NonCancellable] para que um
+     * cancelamento do [viewModelScope] antes ou durante o IO não aborte a
+     * persistência. Uma conclusão atrasada não altera o estado e o cancelamento
+     * continua sendo propagado no fim.
+     */
+    private fun startInvalidationPersistenceLocked(token: Long, storageToken: Long) {
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var cancellation: CancellationException? = null
+            try {
+                withContext(NonCancellable + ioDispatcher) {
+                    deviceIdStorage.persistInvalidation(storageToken)
+                }
+            } catch (cancelled: CancellationException) {
+                cancellation = cancelled
+            } catch (_: Exception) {
+                // Falha na limpeza não devolve a sessão nem vaza detalhes.
+            }
+            // O withContext só retorna (ou lança) depois que o bloco de IO
+            // terminou; em cancelamento, a gravação já não está em andamento.
+            synchronized(lock) {
+                if (token == invalidationToken && sessionBlocked && _uiState.value.unauthenticated) {
+                    _uiState.value = _uiState.value.copy(invalidationPending = false)
+                }
+            }
+            cancellation?.let { throw it }
+            coroutineContext.ensureActive()
+        }
+    }
+
+    /**
+     * Limpa todo o estado visual. Não libera a sessão e não contorna uma
+     * invalidação ainda pendente de persistência.
+     */
     fun resetSession() {
         synchronized(lock) {
+            if (_uiState.value.invalidationPending) return
             generation++
             pending = null
             _uiState.value = ChatUiState()
@@ -236,6 +289,7 @@ class ChatViewModel(
     fun onSessionPaired(deviceId: String, eventGeneration: Long) {
         if (!ElionProtocol.isValidDeviceId(deviceId)) return
         synchronized(lock) {
+            if (_uiState.value.invalidationPending) return
             if (eventGeneration < activeEventGeneration) return
             if (eventGeneration == activeEventGeneration) {
                 // Mesma geração: a repetição idempotente do mesmo evento não altera nada

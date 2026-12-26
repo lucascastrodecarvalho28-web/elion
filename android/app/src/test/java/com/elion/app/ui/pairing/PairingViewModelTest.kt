@@ -1,6 +1,7 @@
 package com.elion.app.ui.pairing
 
 import com.elion.app.data.DeviceIdStorage
+import com.elion.app.data.InvalidationPersistenceResult
 import com.elion.app.network.ElionPairingApi
 import com.elion.app.protocol.AuthChallenge
 import com.elion.app.protocol.ElionErrorKind
@@ -183,6 +184,56 @@ class PairingViewModelTest {
     }
 
     @Test
+    fun `falha ao salvar pareamento nao ativa sessao e mostra mensagem estatica`() = runTest(testDispatcher) {
+        storage.saveResult = false
+        val viewModel = PairingViewModel(api, storage, testDispatcher)
+        viewModel.onCodeChanged(validCode)
+        viewModel.submitPairing()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isPaired)
+        assertNull(state.pairedDeviceId)
+        assertFalse(state.isLoading)
+        assertEquals(PairingViewModel.SAVE_FAILED_MESSAGE, state.errorMessage)
+        assertFalse(state.errorMessage!!.contains(marker))
+        assertEquals(1, storage.saveCalls)
+        assertNull(storage.stored)
+        assertEquals(1, api.pairCalls)
+    }
+
+    @Test
+    fun `excecao ao salvar pareamento nao ativa sessao nem vaza detalhe`() = runTest(testDispatcher) {
+        storage.throwOnSave = IllegalStateException(marker)
+        val viewModel = PairingViewModel(api, storage, testDispatcher)
+        viewModel.onCodeChanged(validCode)
+        viewModel.submitPairing()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isPaired)
+        assertNull(state.pairedDeviceId)
+        assertFalse(state.isLoading)
+        assertEquals(PairingViewModel.SAVE_FAILED_MESSAGE, state.errorMessage)
+        assertFalse(state.errorMessage!!.contains(marker))
+        assertNull(storage.stored)
+    }
+
+    @Test
+    fun `excecao ao carregar armazenamento abre no pareamento sem chamar rede`() = runTest(testDispatcher) {
+        storage.throwOnLoad = IllegalStateException(marker)
+        val viewModel = PairingViewModel(api, storage, testDispatcher)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isPaired)
+        assertNull(state.pairedDeviceId)
+        assertNull(state.errorMessage)
+        assertEquals(0, api.challengeCalls)
+        assertEquals(0, api.pairCalls)
+    }
+
+    @Test
     fun `submissao dupla enquanto carrega dispara somente uma requisicao`() = runTest(testDispatcher) {
         val viewModel = PairingViewModel(api, storage, testDispatcher)
         viewModel.onCodeChanged(validCode)
@@ -260,16 +311,73 @@ class PairingViewModelTest {
     }
 
     private class FakeDeviceIdStorage : DeviceIdStorage {
+        private val lock = Any()
+        private var version = 0L
+        private var invalidatedInMemory = false
         var stored: String? = null
+            set(value) {
+                synchronized(lock) {
+                    field = value
+                    if (value != null) {
+                        invalidatedInMemory = false
+                        version++
+                    }
+                }
+            }
+        @Volatile
+        var saveResult = true
+        @Volatile
+        var clearResult = true
+        @Volatile
+        var throwOnLoad: RuntimeException? = null
+        @Volatile
+        var throwOnSave: RuntimeException? = null
+        @Volatile
+        var saveCalls = 0
 
-        override fun load(): String? = stored
-
-        override fun save(deviceId: String) {
-            stored = deviceId
+        override fun load(): String? {
+            throwOnLoad?.let { throw it }
+            return synchronized(lock) {
+                if (invalidatedInMemory) null else stored
+            }
         }
 
-        override fun clear() {
-            stored = null
+        override fun save(deviceId: String): Boolean {
+            saveCalls++
+            throwOnSave?.let { throw it }
+            return synchronized(lock) {
+                version++
+                if (saveResult) {
+                    stored = deviceId
+                    invalidatedInMemory = false
+                } else {
+                    invalidatedInMemory = true
+                }
+                saveResult
+            }
+        }
+
+        override fun beginInvalidation(expectedDeviceId: String?): Long? = synchronized(lock) {
+            if (expectedDeviceId != null && !invalidatedInMemory && stored != null && stored != expectedDeviceId) {
+                return null
+            }
+            invalidatedInMemory = true
+            ++version
+        }
+
+        override fun persistInvalidation(token: Long): InvalidationPersistenceResult = synchronized(lock) {
+            if (token != version) return InvalidationPersistenceResult.SUPERSEDED
+            if (clearResult) {
+                stored = null
+                InvalidationPersistenceResult.PERSISTED
+            } else {
+                InvalidationPersistenceResult.FAILED
+            }
+        }
+
+        override fun clear(): Boolean {
+            val token = beginInvalidation(null) ?: return false
+            return persistInvalidation(token) == InvalidationPersistenceResult.PERSISTED
         }
     }
 }
