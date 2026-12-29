@@ -1445,7 +1445,39 @@ def test_list_active_memories_in_real_postgres():
         )
         return memory, version
 
+    def insert_granted_authorization(
+        connection,
+        owner_id,
+        memory_id,
+        created_at,
+    ):
+        connection.execute(
+            """
+            INSERT INTO elion.memory_authorizations (
+                owner_id,
+                resource_id,
+                operation,
+                status,
+                confirmation_reference,
+                created_at,
+                granted_at
+            ) VALUES (%s, %s, 'save', 'granted', %s, %s, %s)
+            """,
+            (
+                owner_id,
+                memory_id,
+                f"integration-setup:{memory_id}",
+                created_at,
+                created_at,
+            ),
+        )
+
     def insert_via_admin(memory, version, sources=()):
+        initial_status = (
+            MemoryStatus.PENDING.value
+            if memory.status == MemoryStatus.ACTIVE
+            else memory.status.value
+        )
         with psycopg.connect(admin_url) as connection:
             connection.execute(
                 """
@@ -1461,7 +1493,7 @@ def test_list_active_memories_in_real_postgres():
                     memory.category.value,
                     memory.nature.value,
                     memory.sensitivity.value,
-                    memory.status.value,
+                    initial_status,
                     memory.current_version_id,
                     memory.created_at,
                     memory.updated_at,
@@ -1517,6 +1549,26 @@ def test_list_active_memories_in_real_postgres():
                         source.source_id,
                     ),
                 )
+            if memory.status == MemoryStatus.ACTIVE:
+                insert_granted_authorization(
+                    connection,
+                    memory.owner_id,
+                    memory.memory_id,
+                    memory.created_at,
+                )
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = 'active',
+                        updated_at = %s
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (
+                        memory.updated_at,
+                        memory.memory_id,
+                        memory.owner_id,
+                    ),
+                )
 
     with psycopg.connect(admin_url) as connection:
         connection.execute(
@@ -1562,10 +1614,17 @@ def test_list_active_memories_in_real_postgres():
                 valid_until=now - timedelta(days=1),
             ),
             build_memory(owner_a, valid_from=now + timedelta(days=1)),
-            build_memory(owner_a, sensitivity=SensitivityLevel.CREDENTIALS),
         ]
         for memory, version in excluded:
             insert_via_admin(memory, version)
+
+        credentials_memory, credentials_version = build_memory(
+            owner_a,
+            status=MemoryStatus.PENDING,
+            sensitivity=SensitivityLevel.CREDENTIALS,
+        )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            insert_via_admin(credentials_memory, credentials_version)
 
         other_owner_source = MemorySource(
             owner_id=owner_b,
@@ -1603,6 +1662,12 @@ def test_list_active_memories_in_real_postgres():
             second_version,
         )
         with psycopg.connect(admin_url) as connection:
+            insert_granted_authorization(
+                connection,
+                owner_a,
+                updated_memory.memory_id,
+                updated_memory.created_at,
+            )
             connection.execute(
                 """
                 UPDATE elion.memories
@@ -1655,6 +1720,11 @@ def test_list_active_memories_in_real_postgres():
         with psycopg.connect(admin_url) as connection:
             connection.execute(
                 "DELETE FROM elion.memory_version_sources "
+                "WHERE owner_id IN (%s, %s)",
+                (owner_a, owner_b),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_authorizations "
                 "WHERE owner_id IN (%s, %s)",
                 (owner_a, owner_b),
             )
