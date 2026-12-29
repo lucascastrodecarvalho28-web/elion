@@ -882,6 +882,246 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `duas invalidacoes seguidas por 401 bloqueiam geracoes antigas e permitem terceiro pareamento`() = runTest(testDispatcher) {
+        val thirdDeviceId = "44444444-4444-4444-8444-444444444444"
+        api.results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        api.results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        api.results.add(ElionOutcome.Success(ChatReply("Sessão 3")))
+        val viewModel = newViewModel()
+
+        // 1ª invalidação por 401 na sessão (deviceId, 1).
+        viewModel.onInputChanged("Primeira sessão")
+        viewModel.send()
+        advanceUntilIdle()
+        val firstRequestId = api.calls[0].requestId
+
+        var state = viewModel.uiState.value
+        assertTrue(state.unauthenticated)
+        assertFalse(state.invalidationPending)
+        assertNull(storage.stored)
+        assertEquals(1, storage.clearCalls)
+        assertTrue(state.messages.isEmpty())
+        assertEquals("", state.input)
+        assertNull(state.errorMessage)
+        assertFalse(state.canResend)
+        assertFalse(state.isLoading)
+
+        // Re-pareamento e 2ª invalidação seguida por 401 na sessão (otherDeviceId, 2).
+        viewModel.resetSession()
+        assertTrue(storage.save(otherDeviceId))
+        viewModel.onSessionPaired(otherDeviceId, 2)
+        viewModel.onInputChanged("Segunda sessão")
+        viewModel.send()
+        advanceUntilIdle()
+        val secondRequestId = api.calls[1].requestId
+
+        state = viewModel.uiState.value
+        assertNotEquals(firstRequestId, secondRequestId)
+        assertEquals(otherDeviceId, api.calls[1].deviceId)
+        assertTrue(state.unauthenticated)
+        assertFalse(state.invalidationPending)
+        assertNull(storage.stored)
+        assertNull(storage.load())
+        assertEquals(2, storage.clearCalls)
+        assertTrue(state.messages.isEmpty())
+        assertEquals("", state.input)
+        assertNull(state.errorMessage)
+        assertFalse(state.canResend)
+        assertFalse(state.isLoading)
+
+        // Nem resetSession nem repetição de qualquer uma das gerações invalidadas libera envio,
+        // mesmo com o device_id correspondente presente no storage (DSI-01).
+        viewModel.resetSession()
+
+        // Geração 1 rejeitada com deviceId presente no storage.
+        assertTrue(storage.save(deviceId))
+        viewModel.onSessionPaired(deviceId, 1)
+        viewModel.onInputChanged("Bloqueada gen 1")
+        viewModel.send()
+        viewModel.resend()
+        advanceUntilIdle()
+
+        assertEquals(2, api.calls.size)
+        assertEquals(2, storage.clearCalls)
+        assertEquals(deviceId, storage.load())
+        assertFalse(viewModel.uiState.value.unauthenticated)
+        assertFalse(viewModel.uiState.value.invalidationPending)
+        assertEquals("", viewModel.uiState.value.input)
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertTrue(viewModel.uiState.value.messages.isEmpty())
+        assertFalse(viewModel.uiState.value.isLoading)
+
+        // Geração 2 rejeitada com otherDeviceId presente no storage.
+        assertTrue(storage.save(otherDeviceId))
+        viewModel.onSessionPaired(otherDeviceId, 2)
+        viewModel.onInputChanged("Bloqueada gen 2")
+        viewModel.send()
+        viewModel.resend()
+        advanceUntilIdle()
+
+        assertEquals(2, api.calls.size)
+        assertEquals(2, storage.clearCalls)
+        assertEquals(otherDeviceId, storage.load())
+        assertFalse(viewModel.uiState.value.unauthenticated)
+        assertFalse(viewModel.uiState.value.invalidationPending)
+        assertEquals("", viewModel.uiState.value.input)
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertTrue(viewModel.uiState.value.messages.isEmpty())
+        assertFalse(viewModel.uiState.value.isLoading)
+
+        // Controle: somente um terceiro pareamento válido libera o envio.
+        assertTrue(storage.save(thirdDeviceId))
+        viewModel.onSessionPaired(thirdDeviceId, 3)
+        viewModel.onInputChanged("Terceira sessão")
+        viewModel.send()
+        advanceUntilIdle()
+
+        state = viewModel.uiState.value
+        assertEquals(3, api.calls.size)
+        assertEquals(thirdDeviceId, api.calls[2].deviceId)
+        assertNotEquals(firstRequestId, api.calls[2].requestId)
+        assertNotEquals(secondRequestId, api.calls[2].requestId)
+        assertEquals(
+            listOf(true to "Terceira sessão", false to "Sessão 3"),
+            messagesOf(state),
+        )
+        assertFalse(state.unauthenticated)
+        assertFalse(state.invalidationPending)
+        assertNull(state.errorMessage)
+        assertFalse(state.canResend)
+    }
+
+    @Test
+    fun `duas invalidacoes seguidas no mesmo storage compartilhado drenam antiga e recente separadamente`() =
+        verifySharedStorageDoubleInvalidation(drainNewestFirst = false)
+
+    @Test
+    fun `duas invalidacoes seguidas no mesmo storage compartilhado em ordem inversa nao limpam duas vezes`() =
+        verifySharedStorageDoubleInvalidation(drainNewestFirst = true)
+
+    private fun verifySharedStorageDoubleInvalidation(drainNewestFirst: Boolean) = runTest(testDispatcher) {
+        val queuedIo = ArrayDeque<Runnable>()
+        val manualIoDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                queuedIo.addLast(block)
+            }
+        }
+        val apiA = FakeChatApi().apply {
+            results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        }
+        val apiB = FakeChatApi().apply {
+            results.add(ElionOutcome.Failure(ElionErrorKind.UNAUTHORIZED, marker))
+        }
+        val vmA = ChatViewModel(
+            api = apiA,
+            deviceIdStorage = storage,
+            ioDispatcher = manualIoDispatcher,
+            requestIdFactory = { "22222222-2222-4222-8222-${nextId().toString().padStart(12, '0')}" },
+        ).apply { onSessionPaired(deviceId, 1) }
+        val vmB = ChatViewModel(
+            api = apiB,
+            deviceIdStorage = storage,
+            ioDispatcher = manualIoDispatcher,
+            requestIdFactory = { "22222222-2222-4222-8222-${nextId().toString().padStart(12, '0')}" },
+        ).apply { onSessionPaired(deviceId, 1) }
+
+        vmA.onInputChanged("Mensagem A")
+        vmA.send()
+        vmB.onInputChanged("Mensagem B")
+        vmB.send()
+        runCurrent()
+        assertEquals(2, queuedIo.size)
+
+        // 1º 401: invalida em memória antes da persistência em IO.
+        queuedIo.removeFirst().run()
+        runCurrent()
+        assertNull(storage.load())
+        assertEquals(0, storage.clearCalls)
+        assertTrue(vmA.uiState.value.unauthenticated)
+        assertTrue(vmA.uiState.value.invalidationPending)
+
+        // 2º 401 seguido antes de drenar a persistência do 1º.
+        queuedIo.removeFirst().run()
+        runCurrent()
+        assertNull(storage.load())
+        assertEquals(0, storage.clearCalls)
+        assertTrue(vmB.uiState.value.unauthenticated)
+        assertTrue(vmB.uiState.value.invalidationPending)
+        assertEquals(2, queuedIo.size)
+
+        if (!drainNewestFirst) {
+            // Ordem direta (DSI-02): persist1 (antiga) é superada e não limpa.
+            queuedIo.removeFirst().run()
+            runCurrent()
+            assertEquals(1, queuedIo.size)
+            assertEquals(0, storage.clearCalls)
+            assertEquals(deviceId, storage.stored)
+            assertNull(storage.load())
+            assertTrue(vmA.uiState.value.unauthenticated)
+            // Comportamento atual do ViewModel (retorno da persistência é ignorado),
+            // não requisito; rever este teste se esse comportamento mudar de propósito.
+            assertFalse(vmA.uiState.value.invalidationPending)
+            assertTrue(vmB.uiState.value.unauthenticated)
+            assertTrue(vmB.uiState.value.invalidationPending)
+
+            // persist2 (recente) realiza a única limpeza.
+            queuedIo.removeFirst().run()
+            runCurrent()
+            assertTrue(queuedIo.isEmpty())
+            assertEquals(1, storage.clearCalls)
+            assertNull(storage.stored)
+            assertNull(storage.load())
+        } else {
+            // Ordem inversa: persist2 (recente) limpa o storage primeiro.
+            queuedIo.removeLast().run()
+            runCurrent()
+            assertEquals(1, queuedIo.size)
+            assertEquals(1, storage.clearCalls)
+            assertNull(storage.stored)
+            assertNull(storage.load())
+            assertTrue(vmB.uiState.value.unauthenticated)
+            assertFalse(vmB.uiState.value.invalidationPending)
+            assertTrue(vmA.uiState.value.unauthenticated)
+            assertTrue(vmA.uiState.value.invalidationPending)
+
+            // persist1 (antiga) é superada e não gera segunda limpeza.
+            queuedIo.removeFirst().run()
+            runCurrent()
+            assertTrue(queuedIo.isEmpty())
+            assertEquals(1, storage.clearCalls)
+            assertNull(storage.stored)
+            assertNull(storage.load())
+        }
+
+        for (state in listOf(vmA.uiState.value, vmB.uiState.value)) {
+            assertTrue(state.unauthenticated)
+            assertFalse(state.invalidationPending)
+            assertTrue(state.messages.isEmpty())
+            assertEquals("", state.input)
+            assertNull(state.errorMessage)
+            assertFalse(state.canResend)
+            assertFalse(state.isLoading)
+        }
+
+        // resetSession() não libera envio em nenhum dos ViewModels.
+        vmA.resetSession()
+        vmA.onInputChanged("Tentativa A")
+        vmA.send()
+        vmA.resend()
+        vmB.resetSession()
+        vmB.onInputChanged("Tentativa B")
+        vmB.send()
+        vmB.resend()
+        advanceUntilIdle()
+
+        assertTrue(queuedIo.isEmpty())
+        assertEquals(1, apiA.calls.size)
+        assertEquals(1, apiB.calls.size)
+        assertTrue(vmA.uiState.value.messages.isEmpty())
+        assertTrue(vmB.uiState.value.messages.isEmpty())
+    }
+
+    @Test
     fun `envio e reenvio antes de ativar a sessao nao chamam a api`() = runTest(testDispatcher) {
         val viewModel = ChatViewModel(
             api = api,
