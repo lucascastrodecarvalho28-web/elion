@@ -170,6 +170,11 @@ class FakeDatabase:
                 description,
                 created_at,
             ) = params
+            if (
+                "ON CONFLICT (source_id) DO NOTHING" in normalized
+                and source_id in self.sources
+            ):
+                return
             self.sources[source_id] = {
                 "source_id": source_id,
                 "owner_id": owner_id,
@@ -292,6 +297,44 @@ class FakeDatabase:
                 cursor.rowcount = 1
             return
 
+        if "SELECT current_version_id, status FROM elion.memories" in normalized:
+            memory_id, owner_id = params
+            memory = self.memories.get(memory_id)
+            if memory is None or memory["owner_id"] != owner_id:
+                cursor._result = None
+            else:
+                cursor._result = (
+                    memory["current_version_id"],
+                    memory["status"],
+                )
+            return
+
+        if "SELECT version_number FROM elion.memory_versions" in normalized:
+            memory_id, version_id = params
+            version = self.versions.get(version_id)
+            if version is None or version["memory_id"] != memory_id:
+                cursor._result = None
+            else:
+                cursor._result = (version["version_number"],)
+            return
+
+        if (
+            "SELECT owner_id, source_type, source_reference, description "
+            "FROM elion.memory_sources"
+        ) in normalized:
+            (source_id,) = params
+            source = self.sources.get(source_id)
+            if source is None:
+                cursor._result = None
+            else:
+                cursor._result = (
+                    source["owner_id"],
+                    source["source_type"],
+                    source["source_reference"],
+                    source["description"],
+                )
+            return
+
         if "SELECT memory_id, owner_id, status FROM elion.memories" in normalized:
             memory_id, owner_id = params
             memory = self.memories.get(memory_id)
@@ -314,6 +357,23 @@ class FakeDatabase:
                 and memory["status"] == "pending"
             ):
                 memory["status"] = status
+                memory["updated_at"] = datetime.now(timezone.utc)
+                cursor.rowcount = 1
+            return
+
+        if (
+            "UPDATE elion.memories" in normalized
+            and "SET current_version_id = %s" in normalized
+        ):
+            assert "AND status = 'pending'" in normalized
+            current_version_id, memory_id, owner_id = params
+            memory = self.memories.get(memory_id)
+            if (
+                memory is not None
+                and memory["owner_id"] == owner_id
+                and memory["status"] == "pending"
+            ):
+                memory["current_version_id"] = current_version_id
                 memory["updated_at"] = datetime.now(timezone.utc)
                 cursor.rowcount = 1
             return
@@ -702,3 +762,82 @@ def test_failure_during_activation_does_not_leave_memory_active():
     assert failed_connection.commits == 0
     assert database.memories[memory.memory_id]["status"] == "pending"
     assert repository.list_active_memories(owner_id) == []
+
+
+def test_active_memory_rejects_add_version_and_preserves_consented_content():
+    database = FakeDatabase()
+    repository = MemoryRepository(
+        connection_factory=database.connection_factory
+    )
+    authorization_repository = MemoryAuthorizationRepository(
+        connection_factory=database.connection_factory
+    )
+    owner_id = uuid4()
+    memory, version_1, source = make_proposal(
+        owner_id,
+        content="Prefere respostas curtas.",
+    )
+    repository.save_memory(memory, version_1, [source])
+
+    version_2 = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_id=uuid4(),
+        version_number=2,
+        content="Prefere respostas curtas e objetivas.",
+        confidence=0.98,
+        previous_version_id=version_1.version_id,
+        source_ids=(source.source_id,),
+    )
+    repository.add_version(memory.memory_id, owner_id, version_2, [source])
+    assert database.memories[memory.memory_id]["current_version_id"] == (
+        version_2.version_id
+    )
+    assert repository.list_active_memories(owner_id) == []
+
+    authorization = MemoryAuthorization(
+        owner_id=owner_id,
+        resource_id=memory.memory_id,
+        operation=AuthorizationOperation.SAVE,
+    )
+    authorization_repository.save_authorization(authorization)
+    authorization_repository.grant_authorization(
+        authorization.authorization_id,
+        owner_id,
+        "owner-confirmation",
+    )
+    repository.activate_memory(
+        memory.memory_id,
+        owner_id,
+        authorization.authorization_id,
+    )
+
+    active = repository.list_active_memories(owner_id)
+    assert len(active) == 1
+    assert active[0][1].version_id == version_2.version_id
+    assert active[0][1].content == "Prefere respostas curtas e objetivas."
+
+    version_3 = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_id=uuid4(),
+        version_number=3,
+        content="Texto injetado sem autorização.",
+        confidence=0.99,
+        previous_version_id=version_2.version_id,
+        source_ids=(source.source_id,),
+    )
+    with pytest.raises(ValueError, match="pendente"):
+        repository.add_version(memory.memory_id, owner_id, version_3, [source])
+
+    failed_connection = database.connections[-1]
+    assert failed_connection.rollbacks == 1
+    assert failed_connection.commits == 0
+    assert version_3.version_id not in database.versions
+    assert database.memories[memory.memory_id]["current_version_id"] == (
+        version_2.version_id
+    )
+    assert database.memories[memory.memory_id]["status"] == "active"
+
+    active_after = repository.list_active_memories(owner_id)
+    assert len(active_after) == 1
+    assert active_after[0][1].version_id == version_2.version_id
+    assert active_after[0][1].content == version_2.content
