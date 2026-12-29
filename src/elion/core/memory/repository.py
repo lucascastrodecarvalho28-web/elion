@@ -689,7 +689,7 @@ class MemoryRepository:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    SELECT current_version_id
+                    SELECT current_version_id, status
                     FROM elion.memories
                     WHERE memory_id = %s AND owner_id = %s
                     FOR UPDATE
@@ -701,7 +701,12 @@ class MemoryRepository:
                 if memory_row is None:
                     raise ValueError("Memória não encontrada para este proprietário.")
 
-                current_version_id = memory_row[0]
+                current_version_id, status = memory_row
+
+                if MemoryStatus(status) != MemoryStatus.PENDING:
+                    raise ValueError(
+                        "A memória precisa estar pendente para receber uma nova versão."
+                    )
 
                 if version.previous_version_id != current_version_id:
                     raise ValueError(
@@ -799,10 +804,13 @@ class MemoryRepository:
                     UPDATE elion.memories
                     SET current_version_id = %s,
                         updated_at = now()
-                    WHERE memory_id = %s AND owner_id = %s
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
                     """,
                     (version.version_id, memory_id, owner_id),
                 )
+                self._ensure_memory_row_updated(cursor)
 
     def get_memory_versions(self, memory_id, owner_id):
         """Recupera o histórico completo de versões de uma memória."""

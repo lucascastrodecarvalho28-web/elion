@@ -5,7 +5,12 @@ from uuid import uuid4
 import psycopg
 import pytest
 
+from elion.core.memory.authorization_repository import (
+    MemoryAuthorizationRepository,
+)
+from elion.core.memory.authorizations import MemoryAuthorization
 from elion.core.memory.enums import (
+    AuthorizationOperation,
     InformationNature,
     MemoryCategory,
     MemoryStatus,
@@ -1579,7 +1584,9 @@ def test_list_active_memories_in_real_postgres():
         )
 
         updated_memory, first_version = build_memory(
-            owner_a, content="Versão antiga."
+            owner_a,
+            status=MemoryStatus.PENDING,
+            content="Versão antiga.",
         )
         insert_via_admin(updated_memory, first_version)
         second_version = MemoryVersion(
@@ -1595,6 +1602,16 @@ def test_list_active_memories_in_real_postgres():
             owner_a,
             second_version,
         )
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                UPDATE elion.memories
+                SET status = 'active',
+                    updated_at = now()
+                WHERE memory_id = %s AND owner_id = %s
+                """,
+                (updated_memory.memory_id, owner_a),
+            )
 
         results = repository.list_active_memories(owner_a)
         by_memory_id = {
@@ -1660,4 +1677,140 @@ def test_list_active_memories_in_real_postgres():
                 "DELETE FROM elion.elion_users "
                 "WHERE user_id IN (%s, %s)",
                 (owner_a, owner_b),
+            )
+
+
+def test_add_version_rejects_active_memory_in_real_postgres():
+    admin_url = os.getenv("ELION_OPERATIONAL_TEST_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("ELION_OPERATIONAL_TEST_ADMIN_URL não configurada.")
+
+    if not os.getenv("ELION_MEMORY_DATABASE_URL"):
+        pytest.skip("ELION_MEMORY_DATABASE_URL não configurada.")
+
+    owner_id = uuid4()
+    memory_id = uuid4()
+    version_1_id = uuid4()
+    version_2_id = uuid4()
+    source_id = uuid4()
+
+    memory = Memory(
+        owner_id=owner_id,
+        category=MemoryCategory.PREFERENCE,
+        nature=InformationNature.EXPLICIT,
+        sensitivity=SensitivityLevel.COMMON,
+        current_version_id=version_1_id,
+        memory_id=memory_id,
+    )
+    version_1 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_1_id,
+        version_number=1,
+        content="Texto consentido pelo usuário.",
+        confidence=0.95,
+        source_ids=(source_id,),
+    )
+    version_2 = MemoryVersion(
+        memory_id=memory_id,
+        version_id=version_2_id,
+        version_number=2,
+        content="Texto não autorizado.",
+        confidence=0.99,
+        previous_version_id=version_1_id,
+        source_ids=(source_id,),
+    )
+    source = MemorySource(
+        owner_id=owner_id,
+        source_type=SourceType.USER_INSTRUCTION,
+        source_reference="integration-active-add-version-rejected",
+        source_id=source_id,
+    )
+
+    repository = MemoryRepository()
+    authorization_repository = MemoryAuthorizationRepository()
+
+    with psycopg.connect(admin_url) as connection:
+        connection.execute(
+            "INSERT INTO elion.elion_users (user_id) VALUES (%s)",
+            (owner_id,),
+        )
+
+    try:
+        repository.save_memory(memory, version_1, [source])
+
+        authorization = MemoryAuthorization(
+            owner_id=owner_id,
+            resource_id=memory_id,
+            operation=AuthorizationOperation.SAVE,
+        )
+        authorization_repository.save_authorization(authorization)
+        authorization_repository.grant_authorization(
+            authorization.authorization_id,
+            owner_id,
+            "integration-confirmation-add-version",
+        )
+        repository.activate_memory(
+            memory_id,
+            owner_id,
+            authorization.authorization_id,
+        )
+
+        with pytest.raises(ValueError, match="pendente"):
+            repository.add_version(memory_id, owner_id, version_2, [source])
+
+        loaded = repository.get_memory(memory_id, owner_id)
+        assert loaded is not None
+        assert loaded[0].current_version_id == version_1_id
+        assert loaded[1].content == "Texto consentido pelo usuário."
+
+        active = repository.list_active_memories(owner_id)
+        assert len(active) == 1
+        assert active[0][1].version_id == version_1_id
+        assert active[0][1].content == "Texto consentido pelo usuário."
+
+        with psycopg.connect(admin_url) as connection:
+            orphan_count = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM elion.memory_versions
+                WHERE version_id = %s
+                """,
+                (version_2_id,),
+            ).fetchone()[0]
+            total_versions = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM elion.memory_versions
+                WHERE memory_id = %s
+                """,
+                (memory_id,),
+            ).fetchone()[0]
+
+        assert orphan_count == 0
+        assert total_versions == 1
+    finally:
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                "DELETE FROM elion.memory_version_sources WHERE owner_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_authorizations WHERE owner_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_sources WHERE owner_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memory_versions WHERE owner_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.memories WHERE owner_id = %s",
+                (owner_id,),
+            )
+            connection.execute(
+                "DELETE FROM elion.elion_users WHERE user_id = %s",
+                (owner_id,),
             )

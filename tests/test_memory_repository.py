@@ -170,9 +170,10 @@ def test_save_pending_memory_then_add_version_keeps_behavior():
     connection = make_connection()
     cursor = connection.cursor.return_value
     cursor.fetchone.side_effect = [
-        (memory.current_version_id,),
+        (memory.current_version_id, MemoryStatus.PENDING.value),
         (1,),
     ]
+    cursor.rowcount = 1
     factory = Mock(return_value=connection)
 
     repository = MemoryRepository(connection_factory=factory)
@@ -185,6 +186,9 @@ def test_save_pending_memory_then_add_version_keeps_behavior():
 
     assert factory.call_count == 2
     assert cursor.execute.call_count == 8
+    update_sql = cursor.execute.call_args_list[-1][0][0]
+    assert "UPDATE elion.memories" in update_sql
+    assert "AND status = 'pending'" in update_sql
 
 
 def test_save_memory_rejects_incompatible_version():
@@ -243,6 +247,7 @@ def test_add_version_rejects_incorrect_previous_version():
     connection = make_connection()
     connection.cursor.return_value.fetchone.return_value = (
         memory.current_version_id,
+        MemoryStatus.PENDING.value,
     )
     factory = Mock(return_value=connection)
 
@@ -270,7 +275,7 @@ def test_add_version_rejects_incorrect_version_number():
     connection = make_connection()
     cursor = connection.cursor.return_value
     cursor.fetchone.side_effect = [
-        (memory.current_version_id,),
+        (memory.current_version_id, MemoryStatus.PENDING.value),
         (1,),
     ]
     factory = Mock(return_value=connection)
@@ -362,7 +367,7 @@ def test_add_version_rejects_missing_current_version():
     connection = make_connection()
     cursor = connection.cursor.return_value
     cursor.fetchone.side_effect = [
-        (memory.current_version_id,),
+        (memory.current_version_id, MemoryStatus.PENDING.value),
         None,
     ]
     factory = Mock(return_value=connection)
@@ -377,6 +382,73 @@ def test_add_version_rejects_missing_current_version():
         )
 
     assert cursor.execute.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "memory_status",
+    ["active", "superseded", "archived", "expired", "deleted"],
+)
+def test_add_version_rejects_memory_outside_pending(memory_status):
+    memory, _, _ = make_memory_data()
+
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=memory.current_version_id,
+    )
+
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.return_value = (memory.current_version_id, memory_status)
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="pendente"):
+        repository.add_version(
+            memory.memory_id,
+            memory.owner_id,
+            version,
+        )
+
+    assert cursor.execute.call_count == 1
+
+
+def test_add_version_rejects_when_pending_row_is_not_updated():
+    memory, _, _ = make_memory_data()
+
+    version = MemoryVersion(
+        memory_id=memory.memory_id,
+        version_number=2,
+        content="Nova preferência.",
+        confidence=0.9,
+        previous_version_id=memory.current_version_id,
+    )
+
+    connection = make_connection()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.side_effect = [
+        (memory.current_version_id, MemoryStatus.PENDING.value),
+        (1,),
+    ]
+    cursor.rowcount = 0
+    factory = Mock(return_value=connection)
+
+    repository = MemoryRepository(connection_factory=factory)
+
+    with pytest.raises(ValueError, match="não foi encontrada para atualização"):
+        repository.add_version(
+            memory.memory_id,
+            memory.owner_id,
+            version,
+        )
+
+    assert cursor.execute.call_count == 4
+    update_sql = cursor.execute.call_args_list[-1][0][0]
+    assert "UPDATE elion.memories" in update_sql
+    assert "AND status = 'pending'" in update_sql
 
 
 def test_get_memory_versions_returns_ordered_history_with_sources():
