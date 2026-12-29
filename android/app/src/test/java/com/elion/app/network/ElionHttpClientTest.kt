@@ -837,6 +837,78 @@ class ElionHttpClientTest {
         assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
     }
 
+    @Test
+    fun `persistInvalidation FAILED conta commits reais rejeita token superado sem escrita e recupera com save`() {
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        assertEquals(1, preferences.commitCalls)
+
+        val t1 = store.beginInvalidation(expectedDeviceId = deviceId)
+        val t2 = store.beginInvalidation(expectedDeviceId = deviceId)
+        assertNotNull(t1)
+        assertNotNull(t2)
+        assertTrue(t2!! > t1!!)
+        // beginInvalidation() atua apenas em memória: nenhuma tentativa de commit.
+        assertEquals(1, preferences.commitCalls)
+        assertNull(store.load())
+
+        preferences.failAllCommits()
+        // persist(t2) falha: +2 commits (remoção principal + fallback da marca).
+        assertEquals(InvalidationPersistenceResult.FAILED, store.persistInvalidation(t2))
+        assertEquals(3, preferences.commitCalls)
+        assertNull(store.load())
+        assertEquals(deviceId, preferences.diskSnapshot()["device_id"])
+        assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+
+        // persist(t1) é superado: +0 commits (nenhuma nova tentativa de escrita).
+        assertEquals(InvalidationPersistenceResult.SUPERSEDED, store.persistInvalidation(t1!!))
+        assertEquals(3, preferences.commitCalls)
+        assertNull(store.load())
+
+        // Controle negativo: com o disco ainda falhando, save() retorna false e load() segue null (+2 commits: save + fallback).
+        assertFalse(store.save(otherDeviceId))
+        assertEquals(5, preferences.commitCalls)
+        assertNull(store.load())
+
+        // Recuperação: quando o disco volta a aceitar escrita, save() limpa uncertain e restaura load() (+1 commit).
+        preferences.failAll = false
+        assertTrue(store.save(otherDeviceId))
+        assertEquals(6, preferences.commitCalls)
+        assertEquals(otherDeviceId, store.load())
+        assertEquals(otherDeviceId, preferences.diskSnapshot()["device_id"])
+        assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+        assertEquals(otherDeviceId, DeviceIdStore(preferences.restart()).load())
+    }
+
+    @Test
+    fun `limitacao conhecida reinicio apos persistInvalidation FAILED preserva bloqueio em memoria e permite recuperacao posterior`() {
+        // Limitação conhecida (não contrato): com falha total de gravação em disco (FAILED),
+        // o garantido é fail-closed no mesmo processo (load() == null) e ausência da marca
+        // session_invalidated em disco. Após reinício de processo, load() não lança exceção
+        // nem corrompe o valor (pode retornar deviceId antigo ou null) e um save() posterior
+        // com o disco recuperado funciona normalmente.
+        val preferences = FakeSharedPreferences()
+        val store = DeviceIdStore(preferences)
+        assertTrue(store.save(deviceId))
+        assertEquals(1, preferences.commitCalls)
+
+        val token = store.beginInvalidation(expectedDeviceId = deviceId)
+        assertNotNull(token)
+        preferences.failAllCommits()
+
+        assertEquals(InvalidationPersistenceResult.FAILED, store.persistInvalidation(token!!))
+        assertEquals(3, preferences.commitCalls)
+        assertNull(store.load())
+        assertFalse(preferences.diskSnapshot().containsKey("session_invalidated"))
+
+        val restarted = DeviceIdStore(preferences.restart())
+        val loadedAfterRestart = restarted.load()
+        assertTrue(loadedAfterRestart == null || loadedAfterRestart == deviceId)
+        assertTrue(restarted.save(otherDeviceId))
+        assertEquals(otherDeviceId, restarted.load())
+    }
+
     private fun requestIdOf(body: ByteArray): String {
         val text = String(body, Charsets.UTF_8)
         val prefix = "{\"request_id\":\""
@@ -1041,6 +1113,8 @@ class ElionHttpClientTest {
         val commitResults = ArrayDeque<Boolean>()
         var failAll = false
         @Volatile
+        var commitCalls = 0
+        @Volatile
         var beforeCommit: (() -> Unit)? = null
         @Volatile
         var afterCommit: (() -> Unit)? = null
@@ -1137,6 +1211,7 @@ class ElionHttpClientTest {
         }
 
         override fun commit(): Boolean {
+            preferences.commitCalls++
             preferences.beforeCommit?.invoke()
             val success = if (preferences.failAll) {
                 false
