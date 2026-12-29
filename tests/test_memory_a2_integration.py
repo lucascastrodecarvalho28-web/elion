@@ -794,3 +794,522 @@ def test_memory_authorizations_rls_blocks_other_owner():
         assert status == "pending"
     finally:
         cleanup_and_check_residue(admin_url, [owner_a, owner_b])
+
+
+def test_db_check_rejects_credentials_sensitivity_directly():
+    admin_url = require_lab_urls()
+    owner_id = uuid4()
+
+    try:
+        insert_owners(admin_url, [owner_id])
+
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with psycopg.connect(admin_url) as connection:
+                connection.execute(
+                    """
+                    INSERT INTO elion.memories (
+                        memory_id, owner_id, category, nature, sensitivity,
+                        status, current_version_id
+                    ) VALUES (%s, %s, 'preference', 'explicit', 'credentials', 'pending', %s)
+                    """,
+                    (uuid4(), owner_id, uuid4()),
+                )
+
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, owner_id)
+                connection.execute(
+                    """
+                    INSERT INTO elion.memories (
+                        memory_id, owner_id, category, nature, sensitivity,
+                        status, current_version_id
+                    ) VALUES (%s, %s, 'preference', 'explicit', 'credentials', 'pending', %s)
+                    """,
+                    (uuid4(), owner_id, uuid4()),
+                )
+
+        proposal, _ = propose_memory(owner_id)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with psycopg.connect(admin_url) as connection:
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET sensitivity = 'credentials'
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (proposal.memory_id, owner_id),
+                )
+
+        with psycopg.connect(admin_url) as connection:
+            sensitivity = connection.execute(
+                """
+                SELECT sensitivity
+                FROM elion.memories
+                WHERE memory_id = %s AND owner_id = %s
+                """,
+                (proposal.memory_id, owner_id),
+            ).fetchone()[0]
+        assert sensitivity == "common"
+    finally:
+        cleanup_and_check_residue(admin_url, [owner_id])
+
+
+def test_db_trigger_blocks_activation_without_valid_granted_authorization():
+    admin_url = require_lab_urls()
+    owner_id = uuid4()
+    other_owner = uuid4()
+
+    def assert_direct_activation_blocked(memory_id, target_owner_id):
+        with pytest.raises(psycopg.errors.RaiseException):
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, target_owner_id)
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = 'active',
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (memory_id, target_owner_id),
+                )
+
+        with pytest.raises(psycopg.errors.RaiseException):
+            with psycopg.connect(admin_url) as connection:
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = 'active',
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (memory_id, target_owner_id),
+                )
+
+    try:
+        insert_owners(admin_url, [owner_id, other_owner])
+        proposal, _ = propose_memory(owner_id)
+
+        # Sem nenhuma autorização.
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        # Autorização pending e depois denied.
+        auth_repo, pending_auth = save_pending_authorization(
+            owner_id,
+            proposal.memory_id,
+        )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        auth_repo.deny_authorization(
+            pending_auth.authorization_id,
+            owner_id,
+            "confirmation-db-denied",
+        )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        # Autorização granted de outro dono para o mesmo memory_id.
+        _, other_owner_auth = save_pending_authorization(
+            other_owner,
+            proposal.memory_id,
+        )
+        auth_repo.grant_authorization(
+            other_owner_auth.authorization_id,
+            other_owner,
+            "confirmation-db-other-owner",
+        )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        # Autorização granted do mesmo dono para outro resource_id.
+        _, other_resource_auth = save_pending_authorization(owner_id, uuid4())
+        auth_repo.grant_authorization(
+            other_resource_auth.authorization_id,
+            owner_id,
+            "confirmation-db-other-resource",
+        )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        # Autorização granted do mesmo dono e recurso, mas operação delete.
+        _, delete_auth = save_pending_authorization(
+            owner_id,
+            proposal.memory_id,
+            operation=AuthorizationOperation.DELETE,
+        )
+        auth_repo.grant_authorization(
+            delete_auth.authorization_id,
+            owner_id,
+            "confirmation-db-delete-op",
+        )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        # Autorização granted save, mesmo dono e recurso, porém expirada.
+        _, expired_auth = save_pending_authorization(
+            owner_id,
+            proposal.memory_id,
+        )
+        auth_repo.grant_authorization(
+            expired_auth.authorization_id,
+            owner_id,
+            "confirmation-db-expired",
+        )
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                UPDATE elion.memory_authorizations
+                SET created_at = now() - interval '3 days',
+                    granted_at = now() - interval '2 days',
+                    expires_at = now() - interval '1 day'
+                WHERE authorization_id = %s
+                """,
+                (expired_auth.authorization_id,),
+            )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        # Autorização granted save, mesmo dono e recurso, porém confirmation_reference só whitespace.
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                INSERT INTO elion.memory_authorizations (
+                    owner_id,
+                    resource_id,
+                    operation,
+                    status,
+                    confirmation_reference,
+                    created_at,
+                    granted_at
+                ) VALUES (%s, %s, 'save', 'granted', E'\\t\\n\\r', now(), now())
+                """,
+                (owner_id, proposal.memory_id),
+            )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+
+        # INSERT direto com status 'active' sem autorização e mesmo com autorização válida.
+        direct_active_memory_id = uuid4()
+        _, direct_active_auth = save_pending_authorization(
+            owner_id,
+            direct_active_memory_id,
+        )
+        auth_repo.grant_authorization(
+            direct_active_auth.authorization_id,
+            owner_id,
+            "confirmation-db-direct-insert-active",
+        )
+        for target_id in (uuid4(), direct_active_memory_id):
+            with pytest.raises(psycopg.errors.RaiseException):
+                with psycopg.connect(admin_url) as connection:
+                    connection.execute(
+                        """
+                        INSERT INTO elion.memories (
+                            memory_id, owner_id, category, nature, sensitivity,
+                            status, current_version_id
+                        ) VALUES (%s, %s, 'preference', 'explicit', 'common', 'active', %s)
+                        """,
+                        (target_id, owner_id, uuid4()),
+                    )
+
+            with pytest.raises(psycopg.errors.RaiseException):
+                with create_memory_backend_connection() as connection:
+                    set_memory_backend_context(connection, owner_id)
+                    connection.execute(
+                        """
+                        INSERT INTO elion.memories (
+                            memory_id, owner_id, category, nature, sensitivity,
+                            status, current_version_id
+                        ) VALUES (%s, %s, 'preference', 'explicit', 'common', 'active', %s)
+                        """,
+                        (target_id, owner_id, uuid4()),
+                    )
+
+        memory_repository = MemoryRepository()
+        with psycopg.connect(admin_url) as connection:
+            status = connection.execute(
+                """
+                SELECT status
+                FROM elion.memories
+                WHERE memory_id = %s AND owner_id = %s
+                """,
+                (proposal.memory_id, owner_id),
+            ).fetchone()[0]
+        assert status == "pending"
+        assert memory_repository.list_active_memories(owner_id) == []
+
+        # Preparar autorização save granted válida e bloquear UPDATE simultâneo trocando versão.
+        _, valid_auth = save_pending_authorization(
+            owner_id,
+            proposal.memory_id,
+        )
+        auth_repo.grant_authorization(
+            valid_auth.authorization_id,
+            owner_id,
+            "confirmation-db-valid",
+        )
+
+        simultaneous_version_id = uuid4()
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                INSERT INTO elion.memory_versions (
+                    version_id, memory_id, owner_id, version_number,
+                    content, confidence, previous_version_id
+                ) VALUES (%s, %s, %s, 2, %s, 0.99, %s)
+                """,
+                (
+                    simultaneous_version_id,
+                    proposal.memory_id,
+                    owner_id,
+                    "Conteúdo trocado na ativação.",
+                    proposal.version_id,
+                ),
+            )
+
+        with pytest.raises(psycopg.errors.RaiseException):
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, owner_id)
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET current_version_id = %s,
+                        status = 'active',
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (simultaneous_version_id, proposal.memory_id, owner_id),
+                )
+
+        with pytest.raises(psycopg.errors.RaiseException):
+            with psycopg.connect(admin_url) as connection:
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET current_version_id = %s,
+                        status = 'active',
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (simultaneous_version_id, proposal.memory_id, owner_id),
+                )
+
+        with psycopg.connect(admin_url) as connection:
+            pending_row = connection.execute(
+                """
+                SELECT status, current_version_id
+                FROM elion.memories
+                WHERE memory_id = %s AND owner_id = %s
+                """,
+                (proposal.memory_id, owner_id),
+            ).fetchone()
+        assert pending_row == ("pending", proposal.version_id)
+
+        # Controle: autorização save granted válida ativa normalmente sem trocar current_version_id.
+        memory_repository.activate_memory(
+            proposal.memory_id,
+            owner_id,
+            valid_auth.authorization_id,
+        )
+        loaded = memory_repository.get_memory(proposal.memory_id, owner_id)
+        assert loaded is not None
+        assert loaded[0].status == MemoryStatus.ACTIVE
+        assert loaded[0].current_version_id == proposal.version_id
+    finally:
+        cleanup_and_check_residue(admin_url, [owner_id, other_owner])
+
+
+def test_db_trigger_blocks_reactivation_from_non_pending_and_version_swap_on_active():
+    admin_url = require_lab_urls()
+    owner_id = uuid4()
+
+    try:
+        insert_owners(admin_url, [owner_id])
+        memory_repository = MemoryRepository()
+
+        # Caso A: não permite reativar memória arquivada nem retornar para pending.
+        archived_proposal, _ = propose_memory(owner_id)
+        auth_repo, denied_auth = save_pending_authorization(
+            owner_id,
+            archived_proposal.memory_id,
+        )
+        auth_repo.deny_authorization(
+            denied_auth.authorization_id,
+            owner_id,
+            "confirmation-db-deny-archive",
+        )
+        memory_repository.archive_memory(
+            archived_proposal.memory_id,
+            owner_id,
+            denied_auth.authorization_id,
+        )
+        assert memory_repository.get_memory(
+            archived_proposal.memory_id,
+            owner_id,
+        )[0].status == MemoryStatus.ARCHIVED
+
+        _, grant_after_archive = save_pending_authorization(
+            owner_id,
+            archived_proposal.memory_id,
+        )
+        auth_repo.grant_authorization(
+            grant_after_archive.authorization_id,
+            owner_id,
+            "confirmation-db-grant-after-archive",
+        )
+
+        for target_status in ("active", "pending"):
+            with pytest.raises(psycopg.errors.RaiseException):
+                with create_memory_backend_connection() as connection:
+                    set_memory_backend_context(connection, owner_id)
+                    connection.execute(
+                        """
+                        UPDATE elion.memories
+                        SET status = %s,
+                            updated_at = now()
+                        WHERE memory_id = %s AND owner_id = %s
+                        """,
+                        (target_status, archived_proposal.memory_id, owner_id),
+                    )
+
+            with pytest.raises(psycopg.errors.RaiseException):
+                with psycopg.connect(admin_url) as connection:
+                    connection.execute(
+                        """
+                        UPDATE elion.memories
+                        SET status = %s,
+                            updated_at = now()
+                        WHERE memory_id = %s AND owner_id = %s
+                        """,
+                        (target_status, archived_proposal.memory_id, owner_id),
+                    )
+
+        with psycopg.connect(admin_url) as connection:
+            archived_status = connection.execute(
+                """
+                SELECT status
+                FROM elion.memories
+                WHERE memory_id = %s AND owner_id = %s
+                """,
+                (archived_proposal.memory_id, owner_id),
+            ).fetchone()[0]
+        assert archived_status == "archived"
+
+        # Caso B: não permite retornar ativa para pending nem trocar current_version_id.
+        active_proposal, _ = propose_memory(
+            owner_id,
+            content="Conteúdo consentido.",
+        )
+        _, active_auth = save_pending_authorization(
+            owner_id,
+            active_proposal.memory_id,
+        )
+        auth_repo.grant_authorization(
+            active_auth.authorization_id,
+            owner_id,
+            "confirmation-db-active-version",
+        )
+        memory_repository.activate_memory(
+            active_proposal.memory_id,
+            owner_id,
+            active_auth.authorization_id,
+        )
+
+        with pytest.raises(psycopg.errors.RaiseException):
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, owner_id)
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = 'pending',
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (active_proposal.memory_id, owner_id),
+                )
+
+        with pytest.raises(psycopg.errors.RaiseException):
+            with psycopg.connect(admin_url) as connection:
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = 'pending',
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (active_proposal.memory_id, owner_id),
+                )
+
+        version_2_id = uuid4()
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                INSERT INTO elion.memory_versions (
+                    version_id, memory_id, owner_id, version_number,
+                    content, confidence, previous_version_id
+                ) VALUES (%s, %s, %s, 2, %s, 0.99, %s)
+                """,
+                (
+                    version_2_id,
+                    active_proposal.memory_id,
+                    owner_id,
+                    "Conteúdo trocado sem autorização.",
+                    active_proposal.version_id,
+                ),
+            )
+
+        with pytest.raises(psycopg.errors.RaiseException):
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, owner_id)
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET current_version_id = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (version_2_id, active_proposal.memory_id, owner_id),
+                )
+
+        with pytest.raises(psycopg.errors.RaiseException):
+            with psycopg.connect(admin_url) as connection:
+                connection.execute(
+                    """
+                    UPDATE elion.memories
+                    SET current_version_id = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s AND owner_id = %s
+                    """,
+                    (version_2_id, active_proposal.memory_id, owner_id),
+                )
+
+        loaded = memory_repository.get_memory(
+            active_proposal.memory_id,
+            owner_id,
+        )
+        assert loaded is not None
+        assert loaded[0].status == MemoryStatus.ACTIVE
+        assert loaded[0].current_version_id == active_proposal.version_id
+        assert loaded[1].content == "Conteúdo consentido."
+
+        active = memory_repository.list_active_memories(owner_id)
+        assert len(active) == 1
+        assert active[0][1].version_id == active_proposal.version_id
+        assert active[0][1].content == "Conteúdo consentido."
+
+        # Controle positivo: transição legítima active -> archived sem mudar versão continua permitida.
+        with create_memory_backend_connection() as connection:
+            set_memory_backend_context(connection, owner_id)
+            connection.execute(
+                """
+                UPDATE elion.memories
+                SET status = 'archived',
+                    updated_at = now()
+                WHERE memory_id = %s AND owner_id = %s
+                """,
+                (active_proposal.memory_id, owner_id),
+            )
+
+        archived_after = memory_repository.get_memory(
+            active_proposal.memory_id,
+            owner_id,
+        )
+        assert archived_after is not None
+        assert archived_after[0].status == MemoryStatus.ARCHIVED
+        assert archived_after[0].current_version_id == active_proposal.version_id
+        assert memory_repository.list_active_memories(owner_id) == []
+    finally:
+        cleanup_and_check_residue(admin_url, [owner_id])
