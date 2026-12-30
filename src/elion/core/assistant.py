@@ -137,6 +137,7 @@ class ElionAssistant:
         usage = None
         interpretation: TaskInterpretation | None = None
         unexpected_error = None
+        used_memory_ids: tuple[str, ...] = ()
 
         try:
             if self.model_router is not None:

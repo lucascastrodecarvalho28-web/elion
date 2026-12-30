@@ -524,7 +524,7 @@ def test_credentials_rejected_in_proposal_and_save_memory():
             confidence=0.9,
         )
 
-    with pytest.raises(ValueError, match="[Cc]redenciais"):
+    with pytest.raises(ValueError, match="credentials"):
         repo.save_memory(mem, ver, [src])
 
     factory.assert_not_called()

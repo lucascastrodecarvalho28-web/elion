@@ -777,6 +777,7 @@ def test_failure_during_activation_does_not_leave_memory_active():
         owner_id,
         memory.memory_id,
         AuthorizationStatus.GRANTED,
+        target_version_id=version.version_id,
     )
     database.insert_authorization(authorization)
     database.fail_on_sql = "UPDATE elion.memories"
