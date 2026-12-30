@@ -284,6 +284,7 @@ def test_authorization_transitions_and_checks_in_real_postgres():
             granted.authorization_id,
             owner_id,
             "confirmation-grant-1",
+            target_version_id=uuid4(),
         )
         assert granted_result.status == AuthorizationStatus.GRANTED
         assert granted_result.confirmation_reference == "confirmation-grant-1"
@@ -391,6 +392,7 @@ def test_authorization_isolation_by_owner_in_real_postgres():
                 authorization.authorization_id,
                 owner_b,
                 "confirmation-other-owner",
+                target_version_id=uuid4(),
             )
 
         with pytest.raises(ValueError, match="não encontrada"):
@@ -435,6 +437,7 @@ def test_activate_memory_with_granted_authorization():
             authorization.authorization_id,
             owner_id,
             "confirmation-activate-1",
+            target_version_id=proposal.version_id,
         )
 
         memory_repository = MemoryRepository()
@@ -472,6 +475,7 @@ def test_activate_memory_rejects_authorization_from_another_owner():
             authorization.authorization_id,
             owner_b,
             "confirmation-other-owner",
+            target_version_id=proposal.version_id,
         )
 
         memory_repository = MemoryRepository()
@@ -539,6 +543,7 @@ def test_activate_memory_rejects_authorization_for_different_operation():
             authorization.authorization_id,
             owner_id,
             "confirmation-wrong-operation",
+            target_version_id=proposal.version_id,
         )
 
         memory_repository = MemoryRepository()
@@ -574,6 +579,7 @@ def test_activate_memory_rejects_blank_confirmation_reference():
                 authorization.authorization_id,
                 owner_id,
                 "   ",
+                target_version_id=proposal.version_id,
             )
 
         with psycopg.connect(admin_url) as connection:
@@ -631,6 +637,7 @@ def test_activate_memory_rejects_expired_granted_authorization():
             authorization.authorization_id,
             owner_id,
             "confirmation-expired",
+            target_version_id=proposal.version_id,
         )
 
         with psycopg.connect(admin_url) as connection:
@@ -915,6 +922,7 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
             other_owner_auth.authorization_id,
             other_owner,
             "confirmation-db-other-owner",
+            target_version_id=proposal.version_id,
         )
         assert_direct_activation_blocked(proposal.memory_id, owner_id)
 
@@ -924,6 +932,7 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
             other_resource_auth.authorization_id,
             owner_id,
             "confirmation-db-other-resource",
+            target_version_id=uuid4(),
         )
         assert_direct_activation_blocked(proposal.memory_id, owner_id)
 
@@ -937,6 +946,7 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
             delete_auth.authorization_id,
             owner_id,
             "confirmation-db-delete-op",
+            target_version_id=proposal.version_id,
         )
         assert_direct_activation_blocked(proposal.memory_id, owner_id)
 
@@ -949,6 +959,7 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
             expired_auth.authorization_id,
             owner_id,
             "confirmation-db-expired",
+            target_version_id=proposal.version_id,
         )
         with psycopg.connect(admin_url) as connection:
             connection.execute(
@@ -1040,6 +1051,7 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
             valid_auth.authorization_id,
             owner_id,
             "confirmation-db-valid",
+            target_version_id=proposal.version_id,
         )
 
         simultaneous_version_id = uuid4()
@@ -1201,6 +1213,7 @@ def test_db_trigger_blocks_reactivation_from_non_pending_and_version_swap_on_act
             active_auth.authorization_id,
             owner_id,
             "confirmation-db-active-version",
+            target_version_id=active_proposal.version_id,
         )
         memory_repository.activate_memory(
             active_proposal.memory_id,

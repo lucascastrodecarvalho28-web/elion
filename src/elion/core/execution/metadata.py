@@ -22,3 +22,4 @@ class AssistantResult:
     response: str
     execution_metadata: ExecutionMetadata | None = None
     task_interpretation: TaskInterpretation | None = None
+    used_memory_ids: tuple[str, ...] = ()

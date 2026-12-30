@@ -41,6 +41,7 @@ class MemoryAuthorizationRepository:
             denied_at=row[8],
             revoked_at=row[9],
             expires_at=row[10],
+            target_version_id=row[11] if len(row) > 11 else None,
         )
 
     def save_authorization(
@@ -70,11 +71,12 @@ class MemoryAuthorizationRepository:
                         granted_at,
                         denied_at,
                         revoked_at,
-                        expires_at
+                        expires_at,
+                        target_version_id
                     )
                     VALUES (
                         %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s
+                        %s, %s, %s, %s, %s, %s
                     )
                     """,
                     (
@@ -89,6 +91,7 @@ class MemoryAuthorizationRepository:
                         authorization.denied_at,
                         authorization.revoked_at,
                         authorization.expires_at,
+                        authorization.target_version_id,
                     ),
                 )
 
@@ -127,7 +130,8 @@ class MemoryAuthorizationRepository:
                 granted_at,
                 denied_at,
                 revoked_at,
-                expires_at
+                expires_at,
+                target_version_id
             FROM elion.memory_authorizations
             WHERE authorization_id = %s
               AND owner_id = %s
@@ -162,9 +166,13 @@ class MemoryAuthorizationRepository:
         authorization_id: UUID,
         owner_id: UUID,
         confirmation_reference: str,
+        *,
+        target_version_id: UUID,
     ) -> MemoryAuthorization:
         self._validate_ids(authorization_id, owner_id)
         self._validate_confirmation_reference(confirmation_reference)
+        if not isinstance(target_version_id, UUID):
+            raise TypeError("target_version_id must be a UUID")
 
         with self.connection_factory() as connection:
             self._set_user_context(connection, owner_id)
@@ -173,10 +181,18 @@ class MemoryAuthorizationRepository:
                 authorization = self._load_pending(
                     cursor, authorization_id, owner_id
                 )
+                if (
+                    authorization.target_version_id is not None
+                    and authorization.target_version_id != target_version_id
+                ):
+                    raise ValueError(
+                        "target_version_id diverge da versão já vinculada à autorização."
+                    )
                 transitioned = replace(
                     authorization,
                     status=AuthorizationStatus.GRANTED,
                     confirmation_reference=confirmation_reference,
+                    target_version_id=target_version_id,
                     granted_at=datetime.now(timezone.utc),
                 )
                 cursor.execute(
@@ -184,6 +200,7 @@ class MemoryAuthorizationRepository:
                     UPDATE elion.memory_authorizations
                     SET status = %s,
                         confirmation_reference = %s,
+                        target_version_id = %s,
                         granted_at = %s
                     WHERE authorization_id = %s
                       AND owner_id = %s
@@ -192,6 +209,7 @@ class MemoryAuthorizationRepository:
                     (
                         transitioned.status.value,
                         transitioned.confirmation_reference,
+                        transitioned.target_version_id,
                         transitioned.granted_at,
                         authorization_id,
                         owner_id,
@@ -296,6 +314,77 @@ class MemoryAuthorizationRepository:
 
         return transitioned
 
+    def revoke_authorization(
+        self,
+        authorization_id: UUID,
+        owner_id: UUID,
+    ) -> MemoryAuthorization:
+        self._validate_ids(authorization_id, owner_id)
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        owner_id,
+                        resource_id,
+                        operation,
+                        authorization_id,
+                        status,
+                        confirmation_reference,
+                        created_at,
+                        granted_at,
+                        denied_at,
+                        revoked_at,
+                        expires_at,
+                        target_version_id
+                    FROM elion.memory_authorizations
+                    WHERE authorization_id = %s
+                      AND owner_id = %s
+                    FOR UPDATE
+                    """,
+                    (authorization_id, owner_id),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    raise ValueError(
+                        "Autorização não encontrada para este proprietário."
+                    )
+                authorization = self._from_row(row)
+                if authorization.status != AuthorizationStatus.GRANTED:
+                    raise ValueError(
+                        "A autorização precisa estar concedida para revogação."
+                    )
+                transitioned = replace(
+                    authorization,
+                    status=AuthorizationStatus.REVOKED,
+                    revoked_at=datetime.now(timezone.utc),
+                )
+                cursor.execute(
+                    """
+                    UPDATE elion.memory_authorizations
+                    SET status = %s,
+                        revoked_at = %s
+                    WHERE authorization_id = %s
+                      AND owner_id = %s
+                      AND status = 'granted'
+                    """,
+                    (
+                        transitioned.status.value,
+                        transitioned.revoked_at,
+                        authorization_id,
+                        owner_id,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError(
+                        "A autorização concedida não foi encontrada para revogação."
+                    )
+
+        return transitioned
+
     def get_authorization(
         self,
         authorization_id: UUID,
@@ -320,7 +409,8 @@ class MemoryAuthorizationRepository:
                         granted_at,
                         denied_at,
                         revoked_at,
-                        expires_at
+                        expires_at,
+                        target_version_id
                     FROM elion.memory_authorizations
                     WHERE authorization_id = %s
                       AND owner_id = %s

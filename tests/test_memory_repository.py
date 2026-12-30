@@ -895,11 +895,16 @@ def make_transition_rows(
     operation="save",
     confirmation_reference="owner-confirmation",
     expires_at=None,
+    target_version_id="match",
 ):
     owner_id = uuid4()
     memory_id = uuid4()
     authorization_id = uuid4()
-    memory_row = (memory_id, owner_id, memory_status)
+    current_version_id = uuid4()
+    resolved_target_version_id = (
+        current_version_id if target_version_id == "match" else target_version_id
+    )
+    memory_row = (memory_id, owner_id, memory_status, current_version_id)
     auth_row = (
         authorization_id,
         owner_id,
@@ -908,6 +913,7 @@ def make_transition_rows(
         auth_status,
         confirmation_reference,
         expires_at,
+        resolved_target_version_id,
     )
     return owner_id, memory_id, authorization_id, memory_row, auth_row
 

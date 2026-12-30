@@ -20,6 +20,7 @@ class MemoryAuthorization:
     authorization_id: UUID = field(default_factory=uuid4)
     status: AuthorizationStatus = AuthorizationStatus.PENDING
     confirmation_reference: str | None = None
+    target_version_id: UUID | None = None
     created_at: datetime = field(default_factory=_utc_now)
     granted_at: datetime | None = None
     denied_at: datetime | None = None
@@ -36,6 +37,11 @@ class MemoryAuthorization:
         for field_name, value in uuid_fields.items():
             if not isinstance(value, UUID):
                 raise TypeError(f"{field_name} precisa ser um UUID.")
+
+        if self.target_version_id is not None and not isinstance(
+            self.target_version_id, UUID
+        ):
+            raise TypeError("target_version_id precisa ser um UUID.")
 
         if not isinstance(self.operation, AuthorizationOperation):
             raise TypeError(
