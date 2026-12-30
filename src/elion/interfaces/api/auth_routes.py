@@ -1,9 +1,12 @@
 """Provas elion-v1 em cabeçalhos X-Elion-* com valores binários em hexadecimal."""
 
 import asyncio
+import json
+import logging
 import sqlite3
 from collections import deque
 from concurrent.futures import Future
+from datetime import datetime, timezone
 from functools import wraps
 from typing import TypeVar
 from time import monotonic
@@ -20,6 +23,14 @@ from elion.interfaces.api.pairing import PairingRegistry
 from elion.interfaces.api.schemas import CheckBody, PairChallenge, PairProof, Proof, challenge_input
 
 
+ACCESS_LOGGER = logging.getLogger("elion.api.access")
+ALLOWED_ROUTES = frozenset({
+    "/health",
+    "/auth/challenge",
+    "/auth/pair",
+    "/auth/check",
+    "/chat",
+})
 MAX_BODY = 8192
 ProofType = TypeVar("ProofType", bound=Proof)
 DEFAULT_ERROR = ("request_rejected", "Requisição recusada.")
@@ -45,6 +56,58 @@ def error(status: int) -> JSONResponse:
         status_code=status,
         headers={"Cache-Control": "no-store"},
     )
+
+
+def log_request_event(
+    *,
+    method: str,
+    path: str,
+    status: int | None,
+    started: float,
+    code: str | None = None,
+    request_id: str | None = None,
+    outcome: str | None = None,
+    response=None,
+) -> None:
+    """Emite um único evento JSON estruturado por requisição; nunca falha a requisição."""
+    try:
+        route = path if path in ALLOWED_ROUTES else "other"
+        resolved_code = code
+        if (
+            resolved_code is None
+            and status is not None
+            and status >= 400
+            and isinstance(response, JSONResponse)
+            and response.body
+        ):
+            payload = json.loads(response.body)
+            if isinstance(payload, dict) and isinstance(payload.get("code"), str):
+                resolved_code = payload["code"]
+
+        if outcome is not None:
+            resolved_outcome = outcome
+        elif status is not None and 200 <= status < 300:
+            resolved_outcome = "success"
+        elif status == 409:
+            resolved_outcome = "conflict"
+        else:
+            resolved_outcome = "error"
+
+        event = {
+            "timestamp": datetime.now(timezone.utc)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
+            "method": method,
+            "route": route,
+            "status": status,
+            "code": resolved_code,
+            "latency_ms": round(max(0.0, (monotonic() - started) * 1000), 2),
+            "request_id": request_id,
+            "outcome": resolved_outcome,
+        }
+        ACCESS_LOGGER.info("%s", json.dumps(event, separators=(",", ":"), ensure_ascii=False))
+    except Exception:
+        return
 
 
 def read_proof(request: Request, model: type[ProofType]) -> tuple[Challenge, bytes, ProofType]:
@@ -93,18 +156,39 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
+        started = monotonic()
         path = request.scope["path"]
+        method = request.method
+
+        def emit(response=None, *, status=None, outcome=None):
+            log_request_event(
+                method=method,
+                path=path,
+                status=response.status_code if response is not None else status,
+                started=started,
+                request_id=getattr(request.state, "log_request_id", None),
+                outcome=outcome if outcome is not None else getattr(request.state, "log_outcome", None),
+                response=response,
+            )
+
         if not (path.startswith("/auth/") or path == "/chat"):
             try:
-                return await call_next(request)
+                response = await call_next(request)
+            except asyncio.CancelledError:
+                emit(status=None, outcome="error")
+                raise
             except Exception:
                 # Rotas fora de /auth e /chat também não ecoam exceções internas.
-                return error(500)
+                response = error(500)
+            emit(response)
+            return response
 
         release = None
         if path.startswith("/auth/"):
             if path not in limits:
-                return error(404)
+                response = error(404)
+                emit(response)
+                return response
 
             # A reserva é feita no loop do servidor, antes do primeiro await.
             window = history[path]
@@ -112,7 +196,9 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
             while window and window[0] <= now - 60:
                 window.popleft()
             if pending[path] + len(window) >= limits[path]:
-                return error(429)
+                response = error(429)
+                emit(response)
+                return response
 
             def release(status):
                 pending[path] -= 1
@@ -134,6 +220,7 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
                 work.add_done_callback(
                     lambda done: loop.call_soon_threadsafe(release, done.result())
                 )
+            emit(status=None, outcome="error")
             raise
         except (OSError, sqlite3.Error):
             response = error(503)
@@ -144,6 +231,7 @@ def install_auth_routes(app: FastAPI, registry: PairingRegistry | None) -> None:
         if release is not None:
             release(response.status_code)
         response.headers["Cache-Control"] = "no-store"
+        emit(response)
         return response
 
     async def dispatch(request, call_next, path):

@@ -429,3 +429,37 @@ def test_preserves_safe_primitive_extra_values():
     finally:
         logger.removeHandler(handler)
         handler.close()
+
+
+def test_redacts_standalone_provider_keys():
+    # Valores inteiramente fictícios apenas para validar os padrões de redação.
+    samples = [
+        "AIzaFicticioParaTeste000011112222",
+        "sk-ficticioParaTeste000011112222",
+        "sk-proj-ficticioParaTeste000011112222",
+        "sk-ant-ficticioParaTeste000011112222",
+    ]
+
+    for fake_key in samples:
+        result = redact_secrets(f"Erro ao chamar provedor com {fake_key}.")
+        assert fake_key not in result
+        assert "[REDACTED]" in result
+
+
+def test_redacts_postgres_urls_with_credentials():
+    for scheme in ("postgres", "postgresql"):
+        fake_user = "usuario_ficticio"
+        fake_pass = "senha_ficticia_123"
+        url = f"{scheme}://{fake_user}:{fake_pass}@db.exemplo.local:5432/elion"
+
+        result = redact_secrets(f"Falha ao conectar em {url}")
+
+        assert fake_user not in result
+        assert fake_pass not in result
+        assert f"{scheme}://[REDACTED]@db.exemplo.local:5432/elion" in result
+
+
+def test_preserves_postgres_url_without_credentials():
+    message = "Host: postgresql://db.exemplo.local:5432/elion"
+
+    assert redact_secrets(message) == message

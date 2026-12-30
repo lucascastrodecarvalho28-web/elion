@@ -31,6 +31,15 @@ _PATTERNS = (
 
     # Cabeçalhos de autorização HTTP.
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+
+    # Chaves de API soltas no formato Google/Gemini.
+    re.compile(r"\bAIza[0-9A-Za-z_-]{16,}\b"),
+
+    # Chaves de API soltas no formato sk-... (OpenAI, DeepSeek, Anthropic).
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
+
+    # URLs PostgreSQL com usuário e senha embutidos.
+    re.compile(r"(?i)\b(postgres(?:ql)?://)[^:@/\s]+:[^@/\s]+@"),
 )
 
 
@@ -47,6 +56,9 @@ def redact_secrets(value: str) -> str:
         value,
     )
     value = _PATTERNS[4].sub("Bearer " + _REDACTED, value)
+    value = _PATTERNS[5].sub(_REDACTED, value)
+    value = _PATTERNS[6].sub(_REDACTED, value)
+    value = _PATTERNS[7].sub(r"\1" + _REDACTED + "@", value)
 
     return value
 

@@ -4,11 +4,12 @@ import asyncio
 import logging
 from contextlib import AsyncExitStack
 from functools import partial
+from time import monotonic
 
 import uvicorn
 from telegram.ext import Application
 
-from elion.interfaces.api.auth_routes import error
+from elion.interfaces.api.auth_routes import error, log_request_event
 from elion.interfaces.telegram import WorkRejected
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,18 @@ class AdmissionMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         if not self.tracker.accepting:
-            return await error(503)(scope, receive, send)
+            started = monotonic()
+            response = error(503)
+            log_request_event(
+                method=scope.get("method", ""),
+                path=scope.get("path", ""),
+                status=503,
+                started=started,
+                code="service_unavailable",
+                outcome="error",
+                response=response,
+            )
+            return await response(scope, receive, send)
 
         # A reserva da A.3.3 vive em scope["state"] e pode sobreviver à tarefa ASGI.
         done = asyncio.get_running_loop().create_future()

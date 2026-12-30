@@ -76,6 +76,7 @@ def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
             data = ChatRequest.model_validate_json(body)
         except ValueError:
             return error(400)
+        request.state.log_request_id = str(data.request_id)
         message = data.message
         if not message.strip() or len(message) > ElionAssistant.MAX_MESSAGE_LENGTH:
             return error(400)
@@ -86,8 +87,10 @@ def install_chat_route(app: FastAPI, registry: PairingRegistry | None) -> None:
             identity.owner_id, data.request_id, body_hash, reservation=reservation
         )
         if state == "conflict":
+            request.state.log_outcome = "conflict"
             return error(409)
         if state == "replay":
+            request.state.log_outcome = "replay"
             if cached_status == 200 and isinstance(cached_response, str):
                 return JSONResponse(
                     ChatResponse(response=cached_response).model_dump(),
