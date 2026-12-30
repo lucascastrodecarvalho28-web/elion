@@ -77,12 +77,13 @@ def log_request_event(
             resolved_code is None
             and status is not None
             and status >= 400
-            and isinstance(response, JSONResponse)
-            and response.body
         ):
-            payload = json.loads(response.body)
-            if isinstance(payload, dict) and isinstance(payload.get("code"), str):
-                resolved_code = payload["code"]
+            if isinstance(response, JSONResponse) and response.body:
+                payload = json.loads(response.body)
+                if isinstance(payload, dict) and isinstance(payload.get("code"), str):
+                    resolved_code = payload["code"]
+            if resolved_code is None:
+                resolved_code = ERRORS.get(status, DEFAULT_ERROR)[0]
 
         if outcome is not None:
             resolved_outcome = outcome
