@@ -1,6 +1,9 @@
 """Testes unitários da Fatia 1 (motor) da experiência de memória confiável."""
 
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -348,7 +351,11 @@ def test_revoke_memory_archives_active_and_revokes_authorization():
             memory_state["status"] = params[0]
             cursor.rowcount = 1
         elif "UPDATE elion.memory_authorizations" in normalized:
+            assert "revocation_confirmation_reference = %s" in normalized
+            assert " confirmation_reference =" not in normalized
+            assert params[2:] == (owner_id, memory.memory_id)
             auth_state["status"] = params[0]
+            auth_state["revocation_confirmation_reference"] = params[1]
             auth_state["revoked_at"] = datetime.now(timezone.utc)
             cursor.rowcount = 1
         elif "FROM elion.memories m" in normalized:
@@ -359,7 +366,10 @@ def test_revoke_memory_archives_active_and_revokes_authorization():
 
     assert memory_state["status"] == "archived"
     assert auth_state["status"] == "revoked"
-    assert auth_state["confirmation_reference"] == "confirm-v1"
+    assert (
+        auth_state["confirmation_reference"],
+        auth_state["revocation_confirmation_reference"],
+    ) == ("confirm-v1", "revoke-ref-1")
     assert auth_state["target_version_id"] == version.version_id
     assert auth_state["revoked_at"] is not None
     assert all("DELETE" not in sql for sql, _ in executed)
@@ -604,3 +614,52 @@ def test_assistant_exposes_used_memory_ids_without_persisting_memory_text(tmp_pa
         assert fallback.used_memory_ids == ()
     finally:
         manager.close()
+
+
+def test_migration_protects_granted_version_and_preserves_both_references():
+    migration = (
+        Path(__file__).resolve().parents[1] / "supabase" / "migrations"
+        / "20261230120000_bind_memory_authorization_version.sql"
+    )
+    sql = " ".join(migration.read_text(encoding="utf-8").split())
+    assert "ADD COLUMN IF NOT EXISTS revocation_confirmation_reference TEXT" in sql
+    assert (
+        "IF OLD.status = 'granted' AND NEW.target_version_id IS DISTINCT FROM "
+        "OLD.target_version_id THEN RAISE EXCEPTION"
+    ) in sql
+    assert (
+        "BEFORE UPDATE ON elion.memory_authorizations FOR EACH ROW "
+        "EXECUTE FUNCTION elion_private.protect_granted_memory_version()"
+    ) in sql
+
+
+def test_list_with_sources_validity_only_filters_active_memories():
+    owner = uuid4()
+    captured = []
+
+    def handler(cursor, sql, params):
+        captured.append((sql, params))
+
+    repo = MemoryRepository(connection_factory=lambda: _FakeConnection(handler))
+    repo.list_memories_with_sources(owner)
+    sql, (owner_id, statuses) = captured[0]
+    assert owner_id == owner
+    # Executa o WHERE real com relógio fixo, adaptando apenas os parâmetros do PostgreSQL.
+    where = sql.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+    where = where.replace("= ANY(%s)", "IN (?, ?)").replace("%s", "?")
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.create_function("now", 0, lambda: 10)
+        db.execute("CREATE TABLE cases_ (id, owner_id, status, sensitivity, valid_from, valid_until)")
+        db.executemany(
+            "INSERT INTO cases_ VALUES (?, ?, ?, 'common', ?, ?)",
+            [
+                ("future", str(owner), "active", 11, None),
+                ("expired", str(owner), "active", None, 9),
+                ("ends_now", str(owner), "active", None, 10),
+                ("starts_now", str(owner), "active", 10, 11),
+                ("open", str(owner), "active", None, None),
+                ("pending", str(owner), "pending", None, 9),
+            ],
+        )
+        rows = db.execute("SELECT m.id FROM cases_ m WHERE " + where, (str(owner_id), *statuses))
+        assert {row[0] for row in rows} == {"starts_now", "open", "pending"}

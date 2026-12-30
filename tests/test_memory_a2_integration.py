@@ -1326,3 +1326,54 @@ def test_db_trigger_blocks_reactivation_from_non_pending_and_version_swap_on_act
         assert memory_repository.list_active_memories(owner_id) == []
     finally:
         cleanup_and_check_residue(admin_url, [owner_id])
+
+
+def test_granted_version_is_immutable_and_revocation_keeps_both_references():
+    admin_url = require_lab_urls()
+    owner_id = uuid4()
+    try:
+        insert_owners(admin_url, [owner_id])
+        proposal, _ = propose_memory(owner_id)
+        repo, auth = save_pending_authorization(owner_id, proposal.memory_id)
+        repo.grant_authorization(
+            auth.authorization_id, owner_id, "grant-test",
+            target_version_id=proposal.version_id,
+        )
+        other_version = uuid4()
+        with psycopg.connect(admin_url) as connection:
+            # Outra versão válida da mesma memória satisfaz a FK composta.
+            connection.execute(
+                """
+                INSERT INTO elion.memory_versions (
+                    version_id, memory_id, owner_id, version_number,
+                    content, confidence, previous_version_id
+                ) VALUES (%s, %s, %s, 2, 'Versão fictícia', 0.95, %s)
+                """,
+                (other_version, proposal.memory_id, owner_id, proposal.version_id),
+            )
+            for target in (other_version, None):
+                with pytest.raises(psycopg.errors.RaiseException, match="imutável"):
+                    with connection.transaction():
+                        connection.execute(
+                            """
+                            UPDATE elion.memory_authorizations SET target_version_id = %s
+                            WHERE authorization_id = %s
+                            """,
+                            (target, auth.authorization_id),
+                        )
+
+        memories = MemoryRepository()
+        memories.activate_memory(proposal.memory_id, owner_id, auth.authorization_id)
+        memories.revoke_memory(proposal.memory_id, owner_id, "revoke-test")
+        with psycopg.connect(admin_url) as connection:
+            row = connection.execute(
+                """
+                SELECT status, target_version_id, confirmation_reference,
+                       revocation_confirmation_reference
+                FROM elion.memory_authorizations WHERE authorization_id = %s
+                """,
+                (auth.authorization_id,),
+            ).fetchone()
+            assert row == ("revoked", proposal.version_id, "grant-test", "revoke-test")
+    finally:
+        cleanup_and_check_residue(admin_url, [owner_id])

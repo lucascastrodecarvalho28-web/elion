@@ -40,7 +40,16 @@ BEGIN
 END
 $$;
 
--- 2. Coluna nullable target_version_id em elion.memory_authorizations.
+-- 2. As duas colunas aceitam NULL em autorizações legadas.
+ALTER TABLE elion.memory_authorizations
+    ADD COLUMN IF NOT EXISTS revocation_confirmation_reference TEXT
+    CHECK (revocation_confirmation_reference IS NULL OR (
+        status = 'revoked' AND pg_catalog.btrim(revocation_confirmation_reference) <> ''
+    ));
+
+COMMENT ON COLUMN elion.memory_authorizations.revocation_confirmation_reference IS
+    'Confirmação da revogação pelo proprietário. confirmation_reference preserva a concessão.';
+
 ALTER TABLE elion.memory_authorizations
     ADD COLUMN IF NOT EXISTS target_version_id UUID;
 
@@ -134,3 +143,27 @@ REVOKE ALL ON FUNCTION elion_private.enforce_memory_invariants()
 
 COMMENT ON FUNCTION elion_private.enforce_memory_invariants() IS
     'Bloqueia INSERT direto active, retorno para pending, troca de current_version_id fora de pending ou na ativação, e exige autorização save granted válida vinculada à versão atual.';
+
+
+-- 5. O grant pode fixar a versão. Depois dele, nem a revogação pode trocá-la.
+CREATE OR REPLACE FUNCTION elion_private.protect_granted_memory_version()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+BEGIN
+    IF OLD.status = 'granted'
+       AND NEW.target_version_id IS DISTINCT FROM OLD.target_version_id THEN
+        RAISE EXCEPTION 'A versão de uma autorização concedida é imutável.';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION elion_private.protect_granted_memory_version()
+    FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE TRIGGER protect_granted_memory_version
+BEFORE UPDATE ON elion.memory_authorizations
+FOR EACH ROW EXECUTE FUNCTION elion_private.protect_granted_memory_version();

@@ -528,13 +528,19 @@ class MemoryRepository:
                     """
                     UPDATE elion.memory_authorizations
                     SET status = %s,
+                        revocation_confirmation_reference = %s,
                         revoked_at = now()
                     WHERE owner_id = %s
                       AND resource_id = %s
                       AND operation = 'save'
                       AND status = 'granted'
                     """,
-                    (AuthorizationStatus.REVOKED.value, owner_id, memory_id),
+                    (
+                        AuthorizationStatus.REVOKED.value,
+                        confirmation_reference,
+                        owner_id,
+                        memory_id,
+                    ),
                 )
 
     def get_memory(self, memory_id, owner_id):
@@ -737,7 +743,7 @@ class MemoryRepository:
             MemoryStatus.PENDING,
         ),
     ) -> list[tuple[Memory, MemoryVersion, tuple[MemorySource, ...]]]:
-        """Lista memórias do proprietário por status com versão atual e fontes legíveis."""
+        """Lista memórias com fontes. A validade filtra apenas as ativas, preservando pendências."""
         self._validate_uuid(owner_id, "owner_id")
         if not isinstance(statuses, (tuple, list)) or not statuses:
             raise ValueError("statuses precisa conter ao menos um MemoryStatus.")
@@ -776,6 +782,12 @@ class MemoryRepository:
                      AND s.owner_id = m.owner_id
                     WHERE m.owner_id = %s
                       AND m.status = ANY(%s)
+                      AND (
+                          m.status <> 'active' OR (
+                              (m.valid_from IS NULL OR m.valid_from <= now())
+                              AND (m.valid_until IS NULL OR m.valid_until > now())
+                          )
+                      )
                       AND m.sensitivity <> 'credentials'
                     ORDER BY m.updated_at DESC, m.memory_id, s.source_id
                     """,
