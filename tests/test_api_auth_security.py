@@ -30,7 +30,7 @@ async def test_campos_extras_recusados(client, field):
     data = {"purpose": "pair", "public_key": public_bytes(generate_key()).hex(), field: MARKER}
     result = await client.post("/auth/challenge", json=data)
     assert result.status_code == 400
-    assert result.json() == {"detail": "Requisição inválida."}
+    assert result.json() == {"code": "invalid_request", "detail": "Requisição inválida."}
     assert result.headers["cache-control"] == "no-store"
     assert (await client.post("/auth/check", json={field: MARKER})).status_code == 400
     assert (await client.post("/auth/pair", json={field: MARKER})).status_code == 400
@@ -81,7 +81,7 @@ async def test_validacao_sem_eco_de_segredo(client, caplog, capsys):
     response = await client.post("/auth/challenge", json={"purpose": MARKER})
     assert response.status_code == 400
     assert MARKER not in response.text + caplog.text + str(capsys.readouterr())
-    assert response.json() == {"detail": "Requisição inválida."}
+    assert response.json() == {"code": "invalid_request", "detail": "Requisição inválida."}
 
 
 async def test_health_falha_interna_sanitizada(client, monkeypatch, caplog, capsys):
@@ -95,7 +95,7 @@ async def test_health_falha_interna_sanitizada(client, monkeypatch, caplog, caps
 
     assert response.status_code == 500
     assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {"detail": "Erro interno."}
+    assert response.json() == {"code": "internal_error", "detail": "Erro interno."}
     assert MARKER not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
 
 
@@ -109,7 +109,7 @@ async def test_rota_desconhecida_sanitizada_sem_eco(client, caplog, capsys):
 
     assert response.status_code == 404
     assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {"detail": "Rota inexistente."}
+    assert response.json() == {"code": "not_found", "detail": "Rota inexistente."}
     server_logs = "\n".join(
         record.getMessage()
         for record in caplog.records
@@ -131,7 +131,7 @@ async def test_rota_fora_da_ponte_falha_sanitizada(registry, caplog, capsys):
 
     assert response.status_code == 500
     assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {"detail": "Erro interno."}
+    assert response.json() == {"code": "internal_error", "detail": "Erro interno."}
     assert MARKER not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
 
 
@@ -154,8 +154,12 @@ async def test_entrada_e_assinatura_sem_eco(client, caplog, capsys, path, status
 
     assert response.status_code == status
     assert response.headers["cache-control"] == "no-store"
-    expected = "Requisição inválida." if status == 400 else "Autenticação recusada."
-    assert response.json() == {"detail": expected}
+    expected = (
+        {"code": "invalid_request", "detail": "Requisição inválida."}
+        if status == 400
+        else {"code": "unauthorized", "detail": "Autenticação recusada."}
+    )
+    assert response.json() == expected
     assert MARKER not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
 
 
@@ -173,7 +177,7 @@ async def test_pair_falha_interna_sanitizada(client, registry, monkeypatch, capl
 
     assert response.status_code == 500
     assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {"detail": "Erro interno."}
+    assert response.json() == {"code": "internal_error", "detail": "Erro interno."}
     assert MARKER not in response.text + caplog.text + str(capsys.readouterr())
 
 
@@ -191,7 +195,7 @@ async def test_check_falha_interna_sanitizada(client, registry, monkeypatch, cap
 
     assert response.status_code == 500
     assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {"detail": "Erro interno."}
+    assert response.json() == {"code": "internal_error", "detail": "Erro interno."}
     assert MARKER not in response.text + caplog.text + str(capsys.readouterr())
 
 
@@ -217,7 +221,7 @@ async def test_chat_falha_interna_sanitizada(registry, monkeypatch, caplog, caps
 
     assert response.status_code == 500
     assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {"detail": "Erro interno."}
+    assert response.json() == {"code": "internal_error", "detail": "Erro interno."}
     assert calls == 1
     assert marker not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
 
@@ -241,7 +245,7 @@ async def test_erros_do_framework_sem_eco(case, status, registry, caplog, capsys
     async with client_with_dependency(registry, validate) as http:
         response = await http.post("/auth/check", headers=headers)
     assert response.status_code == status
-    assert response.json() == {"detail": "Requisição inválida."}
+    assert response.json() == {"code": "invalid_request", "detail": "Requisição inválida."}
     assert response.headers["cache-control"] == "no-store"
     assert MARKER not in response.text + repr(response.headers) + caplog.text + str(capsys.readouterr())
     assert all(record.exc_info is None for record in caplog.records)

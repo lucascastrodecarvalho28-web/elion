@@ -560,7 +560,8 @@ async def test_falha_de_provedor_numa_interface_nao_afeta_a_outra(
             if failing_interface == "api":
                 assert fail_result.status_code == 502
                 assert fail_result.json() == {
-                    "detail": "Não foi possível obter resposta do provedor de IA."
+                    "code": "provider_unavailable",
+                    "detail": "Não foi possível obter resposta do provedor de IA.",
                 }
                 assert "marcador-ficticio-A44" not in fail_result.text
                 ok_update.effective_message.reply_text.assert_awaited_once_with(
