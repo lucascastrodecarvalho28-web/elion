@@ -154,11 +154,13 @@ def make_authorization_row(authorization):
         authorization.denied_at,
         authorization.revoked_at,
         authorization.expires_at,
+        authorization.target_version_id,
     )
 
 def test_grant_authorization_updates_pending_with_reference():
     connection, cursor = make_connection()
     authorization = make_authorization()
+    version_id = uuid4()
     cursor.fetchone.return_value = make_authorization_row(authorization)
     cursor.rowcount = 1
     repository = MemoryAuthorizationRepository(
@@ -169,6 +171,7 @@ def test_grant_authorization_updates_pending_with_reference():
         authorization.authorization_id,
         authorization.owner_id,
         "owner-confirmation-1",
+        target_version_id=version_id,
     )
 
     assert cursor.execute.call_count == 2
@@ -177,14 +180,17 @@ def test_grant_authorization_updates_pending_with_reference():
     assert "WHERE authorization_id = %s" in sql
     assert "AND owner_id = %s" in sql
     assert "AND status = 'pending'" in sql
+    assert "target_version_id = %s" in sql
     assert "granted_at = %s" in sql
     assert params[0] == AuthorizationStatus.GRANTED.value
     assert params[1] == "owner-confirmation-1"
-    assert params[2] == result.granted_at
-    assert params[3] == authorization.authorization_id
-    assert params[4] == authorization.owner_id
+    assert params[2] == version_id
+    assert params[3] == result.granted_at
+    assert params[4] == authorization.authorization_id
+    assert params[5] == authorization.owner_id
     assert result.status == AuthorizationStatus.GRANTED
     assert result.confirmation_reference == "owner-confirmation-1"
+    assert result.target_version_id == version_id
     assert result.granted_at is not None
     assert result.granted_at.tzinfo is not None
 
@@ -197,7 +203,12 @@ def test_grant_authorization_rejects_blank_reference_without_update(
     repository = MemoryAuthorizationRepository(connection_factory=factory)
 
     with pytest.raises(ValueError, match="confirmation_reference"):
-        repository.grant_authorization(uuid4(), uuid4(), reference)
+        repository.grant_authorization(
+            uuid4(),
+            uuid4(),
+            reference,
+            target_version_id=uuid4(),
+        )
 
     factory.assert_not_called()
 
@@ -314,6 +325,7 @@ def test_expire_authorization_sets_expires_at_by_default():
             authorization.authorization_id,
             uuid4(),
             "owner-confirmation",
+            target_version_id=uuid4(),
         ),
         lambda repository, authorization: repository.deny_authorization(
             authorization.authorization_id,
@@ -348,6 +360,7 @@ def test_other_owner_cannot_change_authorization(transition):
             authorization.authorization_id,
             authorization.owner_id,
             "owner-confirmation",
+            target_version_id=uuid4(),
         ),
         lambda repository, authorization: repository.deny_authorization(
             authorization.authorization_id,

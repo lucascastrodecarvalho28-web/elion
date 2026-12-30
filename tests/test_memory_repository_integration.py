@@ -1818,6 +1818,7 @@ def test_add_version_rejects_active_memory_in_real_postgres():
             authorization.authorization_id,
             owner_id,
             "integration-confirmation-add-version",
+            target_version_id=version_1_id,
         )
         repository.activate_memory(
             memory_id,

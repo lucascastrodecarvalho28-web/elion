@@ -137,6 +137,7 @@ class ElionAssistant:
         usage = None
         interpretation: TaskInterpretation | None = None
         unexpected_error = None
+        used_memory_ids: tuple[str, ...] = ()
 
         try:
             if self.model_router is not None:
@@ -175,6 +176,7 @@ class ElionAssistant:
                 )
 
                 memories = ()
+                memory_ids = ()
                 if (
                     self.memory_repository is not None
                     and owner_id is not None
@@ -189,16 +191,24 @@ class ElionAssistant:
                             version.content
                             for _, version in active_memories
                         ]
+                        memory_ids = [
+                            str(memory.memory_id)
+                            for memory, _ in active_memories
+                        ]
                     except Exception:
                         logger.exception(
                             "Falha ao consultar memórias ativas."
                         )
                         memories = ()
+                        memory_ids = ()
 
-                conversation = self.context_assembly.assemble(
-                    history,
-                    message,
-                    memories=memories,
+                conversation, used_memory_ids = (
+                    self.context_assembly.assemble_with_memory_usage(
+                        history,
+                        message,
+                        memories=memories,
+                        memory_ids=memory_ids,
+                    )
                 )
 
                 if self.model_router is not None:
@@ -321,7 +331,12 @@ class ElionAssistant:
                 unexpected_error.elion_execution_metadata = metadata
                 unexpected_error.elion_task_interpretation = interpretation
 
-        return AssistantResult(response, metadata, interpretation)
+        return AssistantResult(
+            response,
+            metadata,
+            interpretation,
+            used_memory_ids,
+        )
 
     def _call_provider_with_timeout(self, call):
         """Limita o turno ao prazo total; resultado atrasado é descartado."""

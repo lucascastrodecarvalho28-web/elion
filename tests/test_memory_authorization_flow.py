@@ -96,6 +96,7 @@ class FakeDatabase:
             "denied_at": authorization.denied_at,
             "revoked_at": authorization.revoked_at,
             "expires_at": authorization.expires_at,
+            "target_version_id": authorization.target_version_id,
         }
 
     def execute(self, cursor, sql, params):
@@ -212,6 +213,7 @@ class FakeDatabase:
                 denied_at,
                 revoked_at,
                 expires_at,
+                target_version_id,
             ) = params
             self.authorizations[authorization_id] = {
                 "authorization_id": authorization_id,
@@ -225,6 +227,7 @@ class FakeDatabase:
                 "denied_at": denied_at,
                 "revoked_at": revoked_at,
                 "expires_at": expires_at,
+                "target_version_id": target_version_id,
             }
             cursor.rowcount = 1
             return
@@ -248,6 +251,7 @@ class FakeDatabase:
                     authorization["status"],
                     authorization["confirmation_reference"],
                     authorization["expires_at"],
+                    authorization["target_version_id"],
                 )
             else:
                 cursor._result = (
@@ -262,15 +266,24 @@ class FakeDatabase:
                     authorization["denied_at"],
                     authorization["revoked_at"],
                     authorization["expires_at"],
+                    authorization["target_version_id"],
                 )
             return
 
         if "UPDATE elion.memory_authorizations" in normalized:
             if "granted_at = %s" in normalized:
-                status, reference, granted_at, auth_id, owner_id = params
+                (
+                    status,
+                    reference,
+                    target_version_id,
+                    granted_at,
+                    auth_id,
+                    owner_id,
+                ) = params
                 changes = {
                     "status": status,
                     "confirmation_reference": reference,
+                    "target_version_id": target_version_id,
                     "granted_at": granted_at,
                 }
             elif "denied_at = %s" in normalized:
@@ -332,6 +345,20 @@ class FakeDatabase:
                     source["source_type"],
                     source["source_reference"],
                     source["description"],
+                )
+            return
+
+        if "SELECT memory_id, owner_id, status, current_version_id FROM elion.memories" in normalized:
+            memory_id, owner_id = params
+            memory = self.memories.get(memory_id)
+            if memory is None or memory["owner_id"] != owner_id:
+                cursor._result = None
+            else:
+                cursor._result = (
+                    memory["memory_id"],
+                    memory["owner_id"],
+                    memory["status"],
+                    memory["current_version_id"],
                 )
             return
 
@@ -480,6 +507,7 @@ def make_stored_authorization(
     operation=AuthorizationOperation.SAVE,
     confirmation_reference="owner-confirmation",
     expires_at=None,
+    target_version_id=None,
 ):
     now = datetime.now(timezone.utc)
     created_at = now - timedelta(days=10)
@@ -502,6 +530,7 @@ def make_stored_authorization(
         operation=operation,
         status=status,
         confirmation_reference=confirmation_reference,
+        target_version_id=target_version_id,
         created_at=created_at,
         **kwargs,
     )
@@ -531,6 +560,7 @@ def test_pending_memory_active_only_after_granted_authorization():
         authorization.authorization_id,
         owner_id,
         "owner-confirmation",
+        target_version_id=version.version_id,
     )
     assert granted.status == AuthorizationStatus.GRANTED
 
@@ -596,6 +626,7 @@ def test_activation_requires_matching_granted_authorization(case, match):
         resource_id=resource_id,
         operation=operation,
         expires_at=expires_at,
+        target_version_id=version.version_id,
     )
     database.insert_authorization(authorization)
 
@@ -746,6 +777,7 @@ def test_failure_during_activation_does_not_leave_memory_active():
         owner_id,
         memory.memory_id,
         AuthorizationStatus.GRANTED,
+        target_version_id=version.version_id,
     )
     database.insert_authorization(authorization)
     database.fail_on_sql = "UPDATE elion.memories"
@@ -804,6 +836,7 @@ def test_active_memory_rejects_add_version_and_preserves_consented_content():
         authorization.authorization_id,
         owner_id,
         "owner-confirmation",
+        target_version_id=version_2.version_id,
     )
     repository.activate_memory(
         memory.memory_id,

@@ -7,8 +7,11 @@ from psycopg import Connection
 from elion.core.memory.enums import (
     AuthorizationOperation,
     AuthorizationStatus,
+    InformationNature,
+    MemoryCategory,
     MemoryStatus,
     SensitivityLevel,
+    SourceType,
 )
 from elion.core.memory.models import Memory
 from elion.core.memory.postgres_client import create_memory_backend_connection
@@ -211,7 +214,7 @@ class MemoryRepository:
         """Trava as linhas da memória e da autorização na transação."""
         cursor.execute(
             """
-            SELECT memory_id, owner_id, status
+            SELECT memory_id, owner_id, status, current_version_id
             FROM elion.memories
             WHERE memory_id = %s
               AND owner_id = %s
@@ -235,7 +238,8 @@ class MemoryRepository:
                 operation,
                 status,
                 confirmation_reference,
-                expires_at
+                expires_at,
+                target_version_id
             FROM elion.memory_authorizations
             WHERE authorization_id = %s
               AND owner_id = %s
@@ -338,6 +342,18 @@ class MemoryRepository:
                 ):
                     raise ValueError(
                         "A autorização concedida está expirada."
+                    )
+
+                current_version_id = memory_row[3]
+                target_version_id = authorization_row[7]
+                if target_version_id is None:
+                    raise ValueError(
+                        "A autorização concedida precisa estar vinculada "
+                        "à versão atual da memória."
+                    )
+                if target_version_id != current_version_id:
+                    raise ValueError(
+                        "A versão autorizada diverge da versão atual da memória."
                     )
 
                 cursor.execute(
@@ -451,6 +467,81 @@ class MemoryRepository:
                     (MemoryStatus.EXPIRED.value, memory_id, owner_id),
                 )
                 self._ensure_memory_row_updated(cursor)
+
+    def revoke_memory(
+        self,
+        memory_id,
+        owner_id,
+        confirmation_reference: str,
+    ) -> None:
+        """Desativa memória ativa (active -> archived) e revoga autorizações save/granted."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+        if (
+            not isinstance(confirmation_reference, str)
+            or not confirmation_reference.strip()
+        ):
+            raise ValueError(
+                "confirmation_reference não pode ser vazia."
+            )
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT memory_id, owner_id, status
+                    FROM elion.memories
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                    FOR UPDATE
+                    """,
+                    (memory_id, owner_id),
+                )
+                memory_row = cursor.fetchone()
+                if memory_row is None or memory_row[1] != owner_id:
+                    raise ValueError(
+                        "Memória não encontrada para este proprietário."
+                    )
+                if MemoryStatus(memory_row[2]) != MemoryStatus.ACTIVE:
+                    raise ValueError(
+                        "A memória precisa estar ativa para revogação."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                      AND status = 'active'
+                    """,
+                    (MemoryStatus.ARCHIVED.value, memory_id, owner_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError(
+                        "A memória ativa não foi encontrada para revogação."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memory_authorizations
+                    SET status = %s,
+                        revocation_confirmation_reference = %s,
+                        revoked_at = now()
+                    WHERE owner_id = %s
+                      AND resource_id = %s
+                      AND operation = 'save'
+                      AND status = 'granted'
+                    """,
+                    (
+                        AuthorizationStatus.REVOKED.value,
+                        confirmation_reference,
+                        owner_id,
+                        memory_id,
+                    ),
+                )
 
     def get_memory(self, memory_id, owner_id):
         """Recupera uma memória, sua versão atual e suas fontes."""
@@ -639,6 +730,118 @@ class MemoryRepository:
                     created_at=data["version"][6],
                     source_ids=tuple(data["source_ids"]),
                 ),
+            )
+            for data in grouped.values()
+        ]
+
+    def list_memories_with_sources(
+        self,
+        owner_id,
+        *,
+        statuses: tuple[MemoryStatus, ...] = (
+            MemoryStatus.ACTIVE,
+            MemoryStatus.PENDING,
+        ),
+    ) -> list[tuple[Memory, MemoryVersion, tuple[MemorySource, ...]]]:
+        """Lista memórias com fontes. A validade filtra apenas as ativas, preservando pendências."""
+        self._validate_uuid(owner_id, "owner_id")
+        if not isinstance(statuses, (tuple, list)) or not statuses:
+            raise ValueError("statuses precisa conter ao menos um MemoryStatus.")
+        status_values = []
+        for status in statuses:
+            if not isinstance(status, MemoryStatus):
+                raise TypeError("Cada status precisa ser MemoryStatus.")
+            status_values.append(status.value)
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        m.memory_id, m.owner_id, m.category, m.nature,
+                        m.sensitivity, m.status, m.current_version_id,
+                        m.created_at, m.updated_at, m.valid_from,
+                        m.valid_until,
+                        v.version_id, v.memory_id, v.version_number,
+                        v.content, v.confidence, v.previous_version_id,
+                        v.created_at,
+                        s.source_id, s.owner_id, s.source_type,
+                        s.source_reference, s.description, s.created_at
+                    FROM elion.memories m
+                    JOIN elion.memory_versions v
+                      ON v.version_id = m.current_version_id
+                     AND v.memory_id = m.memory_id
+                     AND v.owner_id = m.owner_id
+                    LEFT JOIN elion.memory_version_sources vs
+                      ON vs.memory_id = m.memory_id
+                     AND vs.version_id = v.version_id
+                     AND vs.owner_id = m.owner_id
+                    LEFT JOIN elion.memory_sources s
+                      ON s.source_id = vs.source_id
+                     AND s.owner_id = m.owner_id
+                    WHERE m.owner_id = %s
+                      AND m.status = ANY(%s)
+                      AND (
+                          m.status <> 'active' OR (
+                              (m.valid_from IS NULL OR m.valid_from <= now())
+                              AND (m.valid_until IS NULL OR m.valid_until > now())
+                          )
+                      )
+                      AND m.sensitivity <> 'credentials'
+                    ORDER BY m.updated_at DESC, m.memory_id, s.source_id
+                    """,
+                    (owner_id, status_values),
+                )
+                rows = cursor.fetchall()
+
+        grouped = {}
+        for row in rows:
+            memory_id = row[0]
+            if memory_id not in grouped:
+                grouped[memory_id] = {
+                    "memory": Memory(
+                        memory_id=row[0],
+                        owner_id=row[1],
+                        category=MemoryCategory(row[2]),
+                        nature=InformationNature(row[3]),
+                        sensitivity=SensitivityLevel(row[4]),
+                        status=MemoryStatus(row[5]),
+                        current_version_id=row[6],
+                        created_at=row[7],
+                        updated_at=row[8],
+                        valid_from=row[9],
+                        valid_until=row[10],
+                    ),
+                    "version": row[11:18],
+                    "sources": [],
+                }
+            if row[18] is not None:
+                grouped[memory_id]["sources"].append(
+                    MemorySource(
+                        source_id=row[18],
+                        owner_id=row[19],
+                        source_type=SourceType(row[20]),
+                        source_reference=row[21],
+                        description=row[22],
+                        created_at=row[23],
+                    )
+                )
+
+        return [
+            (
+                data["memory"],
+                MemoryVersion(
+                    version_id=data["version"][0],
+                    memory_id=data["version"][1],
+                    version_number=data["version"][2],
+                    content=data["version"][3],
+                    confidence=data["version"][4],
+                    previous_version_id=data["version"][5],
+                    created_at=data["version"][6],
+                    source_ids=tuple(source.source_id for source in data["sources"]),
+                ),
+                tuple(data["sources"]),
             )
             for data in grouped.values()
         ]
