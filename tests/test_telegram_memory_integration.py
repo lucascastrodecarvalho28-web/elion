@@ -259,9 +259,19 @@ def test_handlers_sobrepostos_isolam_identidades_e_historicos(tmp_path, cancel_f
         identities["456"]: "Memória privada 456",
     }
 
+    memory_ids_by_owner = {
+        identities["123"]: uuid4(),
+        identities["456"]: uuid4(),
+    }
+
     class MemoryRepositoryStub:
         def list_active_memories(self, owner_id):
-            return [(None, SimpleNamespace(content=memory_by_owner[owner_id]))]
+            return [
+                (
+                    SimpleNamespace(memory_id=memory_ids_by_owner[owner_id]),
+                    SimpleNamespace(content=memory_by_owner[owner_id]),
+                )
+            ]
 
     async def run(manager):
         loop = asyncio.get_running_loop()
