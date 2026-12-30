@@ -285,7 +285,7 @@ async def test_mensagem_invalida_recusada(
 
     assert result.status_code == 400
     assert result.headers["cache-control"] == "no-store"
-    assert result.json() == {"detail": "Requisição inválida."}
+    assert result.json() == {"code": "invalid_request", "detail": "Requisição inválida."}
     assert "marcador-ficticio-A42" not in result.text
     spy.assert_not_called()
 
@@ -315,7 +315,7 @@ async def test_corpo_multibyte_maior_que_8k_recusado(client):
 
     assert result.status_code == 413
     assert result.headers["cache-control"] == "no-store"
-    assert result.json() == {"detail": "Corpo muito grande."}
+    assert result.json() == {"code": "payload_too_large", "detail": "Corpo muito grande."}
 
 
 @pytest.mark.anyio
@@ -335,7 +335,7 @@ async def test_corpo_acima_de_8192_recusado(
 
     assert result.status_code == 413
     assert result.headers["cache-control"] == "no-store"
-    assert result.json() == {"detail": "Corpo muito grande."}
+    assert result.json() == {"code": "payload_too_large", "detail": "Corpo muito grande."}
     spy.assert_not_called()
 
 
@@ -349,7 +349,7 @@ async def test_limite_exato_de_8192_passa_para_validacao(client, registry):
     result = await post_chat(client, headers, raw)
 
     assert result.status_code == 400
-    assert result.json() == {"detail": "Requisição inválida."}
+    assert result.json() == {"code": "invalid_request", "detail": "Requisição inválida."}
 
 
 @pytest.mark.anyio
@@ -382,7 +382,7 @@ async def test_prova_ausente_duplicada_ou_malformada(
     for response in (missing, duplicate, bad):
         assert response.status_code == 401
         assert response.headers["cache-control"] == "no-store"
-        assert response.json() == {"detail": "Autenticação recusada."}
+        assert response.json() == {"code": "unauthorized", "detail": "Autenticação recusada."}
     spy.assert_not_called()
 
 
@@ -410,19 +410,19 @@ async def test_aparelho_desconhecido_ou_revogado_recusado(
     }
     unknown = await post_chat(client, unknown_headers, raw)
     assert unknown.status_code == 401
-    assert revoked.json() == unknown.json() == {"detail": "Autenticação recusada."}
+    assert revoked.json() == unknown.json() == {"code": "unauthorized", "detail": "Autenticação recusada."}
     spy.assert_not_called()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("failure, status, detail", [
-    (sqlite3.OperationalError, 503, "Autenticação indisponível."),
-    (ValueError, 500, "Erro interno."),
-    (RuntimeError, 500, "Erro interno."),
+@pytest.mark.parametrize("failure, status, code, detail", [
+    (sqlite3.OperationalError, 503, "service_unavailable", "Serviço indisponível."),
+    (ValueError, 500, "internal_error", "Erro interno."),
+    (RuntimeError, 500, "internal_error", "Erro interno."),
 ])
 async def test_falha_interna_sanitizada_e_sem_reenvio(
     client, registry, assistant, monkeypatch, caplog, capsys,
-    failure, status, detail,
+    failure, status, code, detail,
 ):
     marker = "marcador-ficticio-A42"
     key = generate_key()
@@ -443,7 +443,7 @@ async def test_falha_interna_sanitizada_e_sem_reenvio(
 
     assert result.status_code == status
     assert result.headers["cache-control"] == "no-store"
-    assert result.json() == {"detail": detail}
+    assert result.json() == {"code": code, "detail": detail}
     assert calls == 1
     assert marker not in result.text + caplog.text + str(capsys.readouterr())
     replay = await post_chat(client, headers, raw)
@@ -454,7 +454,14 @@ async def test_falha_interna_sanitizada_e_sem_reenvio(
 @pytest.mark.anyio
 @pytest.mark.parametrize("fail, status, expected", [
     (False, 200, {"response": "Resposta única: Olá"}),
-    (True, 502, {"detail": "Não foi possível obter resposta do provedor de IA."}),
+    (
+        True,
+        502,
+        {
+            "code": "provider_unavailable",
+            "detail": "Não foi possível obter resposta do provedor de IA.",
+        },
+    ),
 ])
 async def test_provedor_chamado_uma_vez_sem_reenvio(
     client, registry, assistant, fail, status, expected
@@ -507,7 +514,8 @@ async def test_falha_de_provedor_recebe_502_generico_sem_eco(
     assert result.status_code == 502
     assert result.headers["cache-control"] == "no-store"
     assert result.json() == {
-        "detail": "Não foi possível obter resposta do provedor de IA."
+        "code": "provider_unavailable",
+        "detail": "Não foi possível obter resposta do provedor de IA.",
     }
     assert calls == 1
     assert marker not in result.text + repr(result.headers) + caplog.text + str(capsys.readouterr())
@@ -542,7 +550,8 @@ async def test_ausencia_de_modelo_recebe_502_generico(
     assert result.status_code == 502
     assert result.headers["cache-control"] == "no-store"
     assert result.json() == {
-        "detail": "Não foi possível obter resposta do provedor de IA."
+        "code": "provider_unavailable",
+        "detail": "Não foi possível obter resposta do provedor de IA.",
     }
     assert marker not in result.text
     assert "modelo" not in result.text
@@ -567,7 +576,8 @@ async def test_sem_provider_nem_roteador_recebe_502_generico_sem_eco(
     assert result.status_code == 502
     assert result.headers["cache-control"] == "no-store"
     assert result.json() == {
-        "detail": "Não foi possível obter resposta do provedor de IA."
+        "code": "provider_unavailable",
+        "detail": "Não foi possível obter resposta do provedor de IA.",
     }
     assert marker not in result.text + repr(result.headers) + caplog.text + str(capsys.readouterr())
     spy.assert_called_once_with(
@@ -605,7 +615,7 @@ async def test_resultado_invalido_recebe_500_generico(
 
     assert result.status_code == 500
     assert result.headers["cache-control"] == "no-store"
-    assert result.json() == {"detail": "Erro interno."}
+    assert result.json() == {"code": "internal_error", "detail": "Erro interno."}
     assert marker not in result.text
     assert calls == 1
 
@@ -653,7 +663,7 @@ async def test_nao_autenticado_com_mensagem_invalida_recebe_401(
 
     assert result.status_code == 401
     assert result.headers["cache-control"] == "no-store"
-    assert result.json() == {"detail": "Autenticação recusada."}
+    assert result.json() == {"code": "unauthorized", "detail": "Autenticação recusada."}
     spy.assert_not_called()
 
 
@@ -697,7 +707,7 @@ async def test_mensagem_invalida_autenticada_conta_na_cota(
     blocked = await post_chat(client, headers, raw)
     assert blocked.status_code == 429
     assert blocked.headers["cache-control"] == "no-store"
-    assert blocked.json() == {"detail": "Limite de tentativas atingido."}
+    assert blocked.json() == {"code": "rate_limited", "detail": "Limite de tentativas atingido."}
     spy.assert_not_called()
 
     now += 60
@@ -728,7 +738,7 @@ async def test_20_pedidos_autenticados_com_sucesso_e_21_recebe_429(
 
     assert blocked.status_code == 429
     assert blocked.headers["cache-control"] == "no-store"
-    assert blocked.json() == {"detail": "Limite de tentativas atingido."}
+    assert blocked.json() == {"code": "rate_limited", "detail": "Limite de tentativas atingido."}
     assert spy.call_count == 20
 
 
@@ -821,7 +831,7 @@ async def test_replay_do_desafio_recusado_por_cota_recebe_401(
     replay = await post_chat(client, rejected_headers, rejected_raw)
     assert replay.status_code == 401
     assert replay.headers["cache-control"] == "no-store"
-    assert replay.json() == {"detail": "Autenticação recusada."}
+    assert replay.json() == {"code": "unauthorized", "detail": "Autenticação recusada."}
     assert spy.call_count == 20
 
 
@@ -835,7 +845,7 @@ async def test_sem_registro_de_pareamento_responde_503(
         result = await http.post("/chat", content=body("Oi"))
         assert result.status_code == 503
         assert result.headers["cache-control"] == "no-store"
-        assert result.json() == {"detail": "Autenticação indisponível."}
+        assert result.json() == {"code": "service_unavailable", "detail": "Serviço indisponível."}
         assert (await http.get("/health")).status_code == 200
     spy.assert_not_called()
 
@@ -858,7 +868,7 @@ async def test_admissao_recusa_chat_quando_nao_aceita(
         tracker.accepting = False
         rejected = await http.post("/chat", headers=headers, content=raw)
         assert rejected.status_code == 503
-        assert rejected.json() == {"detail": "Serviço indisponível."}
+        assert rejected.json() == {"code": "service_unavailable", "detail": "Serviço indisponível."}
         spy.assert_not_called()
 
         tracker.accepting = True

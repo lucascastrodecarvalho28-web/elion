@@ -210,7 +210,8 @@ async def test_falha_502_fica_em_cache_e_reenvio_nao_rechama_provedor(tmp_path):
             assert first.status_code == 502
             assert second.status_code == 502
             assert first.json() == second.json() == {
-                "detail": "Não foi possível obter resposta do provedor de IA."
+                "code": "provider_unavailable",
+                "detail": "Não foi possível obter resposta do provedor de IA.",
             }
             assert "marcador-ficticio-A51" not in second.text
             assert provider.calls == 1
@@ -528,7 +529,7 @@ async def test_reinicializacao_apos_historico_persistido_nao_reexecuta(tmp_path,
             resend = await post_chat(client2, headers_same, raw)
             assert resend.status_code == 409
             assert resend.headers["cache-control"] == "no-store"
-            assert resend.json() == {"detail": "Requisição em conflito."}
+            assert resend.json() == {"code": "conflict", "detail": "Requisição em conflito."}
 
             other_raw = body("outra", request_id=request_id)
             headers_other = await proof(client2, key, other_raw, device, path="/chat")
@@ -591,14 +592,14 @@ async def test_excecao_apos_persistir_historico_preserva_reserva(tmp_path, monke
             first = await post_chat(client, headers1, raw)
             assert first.status_code == 500
             assert first.headers["cache-control"] == "no-store"
-            assert first.json() == {"detail": "Erro interno."}
+            assert first.json() == {"code": "internal_error", "detail": "Erro interno."}
             assert marker not in first.text
 
             headers2 = await proof(client, key, raw, device, path="/chat")
             second = await post_chat(client, headers2, raw)
             assert second.status_code == 409
             assert second.headers["cache-control"] == "no-store"
-            assert second.json() == {"detail": "Requisição em conflito."}
+            assert second.json() == {"code": "conflict", "detail": "Requisição em conflito."}
             assert calls == 1
 
             other_raw = body("outro", request_id=request_id)
@@ -691,7 +692,8 @@ async def test_timeout_recebe_502_em_cache_sem_historico_e_sem_unknown(tmp_path)
             assert first.status_code == 502
             assert first.headers["cache-control"] == "no-store"
             assert first.json() == {
-                "detail": "Não foi possível obter resposta do provedor de IA."
+                "code": "provider_unavailable",
+                "detail": "Não foi possível obter resposta do provedor de IA.",
             }
             assert entered.is_set()
             assert provider.calls == 1

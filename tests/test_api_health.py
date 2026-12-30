@@ -28,19 +28,19 @@ def test_cinco_rotas_e_health_independente():
                 response = await client.get(path)
                 assert response.status_code == 404
                 assert response.headers["cache-control"] == "no-store"
-                assert response.json() == {"detail": "Rota inexistente."}
+                assert response.json() == {"code": "not_found", "detail": "Rota inexistente."}
             response = await client.get("/chat")
             assert response.status_code == 405
             assert response.headers["cache-control"] == "no-store"
-            assert response.json() == {"detail": "Método inválido."}
+            assert response.json() == {"code": "method_not_allowed", "detail": "Método inválido."}
             response = await client.post("/chat")
             assert response.status_code == 503
             assert response.headers["cache-control"] == "no-store"
-            assert response.json() == {"detail": "Autenticação indisponível."}
+            assert response.json() == {"code": "service_unavailable", "detail": "Serviço indisponível."}
             response = await client.post("/auth/check")
             assert response.status_code == 503
             assert response.headers["cache-control"] == "no-store"
-            assert response.json() == {"detail": "Autenticação indisponível."}
+            assert response.json() == {"code": "service_unavailable", "detail": "Serviço indisponível."}
 
     asyncio.run(check_health())
     assert assistant.mock_calls == []

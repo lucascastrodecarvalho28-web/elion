@@ -22,24 +22,26 @@ from elion.interfaces.api.schemas import CheckBody, PairChallenge, PairProof, Pr
 
 MAX_BODY = 8192
 ProofType = TypeVar("ProofType", bound=Proof)
+DEFAULT_ERROR = ("request_rejected", "Requisição recusada.")
 ERRORS = {
-    400: "Requisição inválida.",
-    401: "Autenticação recusada.",
-    404: "Rota inexistente.",
-    405: "Método inválido.",
-    409: "Requisição em conflito.",
-    413: "Corpo muito grande.",
-    422: "Requisição inválida.",
-    429: "Limite de tentativas atingido.",
-    500: "Erro interno.",
-    502: "Não foi possível obter resposta do provedor de IA.",
-    503: "Autenticação indisponível.",
+    400: ("invalid_request", "Requisição inválida."),
+    401: ("unauthorized", "Autenticação recusada."),
+    404: ("not_found", "Rota inexistente."),
+    405: ("method_not_allowed", "Método inválido."),
+    409: ("conflict", "Requisição em conflito."),
+    413: ("payload_too_large", "Corpo muito grande."),
+    422: ("invalid_request", "Requisição inválida."),
+    429: ("rate_limited", "Limite de tentativas atingido."),
+    500: ("internal_error", "Erro interno."),
+    502: ("provider_unavailable", "Não foi possível obter resposta do provedor de IA."),
+    503: ("service_unavailable", "Serviço indisponível."),
 }
 
 
 def error(status: int) -> JSONResponse:
+    code, detail = ERRORS.get(status, DEFAULT_ERROR)
     return JSONResponse(
-        {"detail": ERRORS.get(status, "Requisição recusada.")},
+        {"code": code, "detail": detail},
         status_code=status,
         headers={"Cache-Control": "no-store"},
     )
