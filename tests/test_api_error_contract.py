@@ -372,6 +372,8 @@ async def test_contrato_429_rate_limited(tmp_path, monkeypatch):
     app, registry, assistant = _make_env(tmp_path)
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            key = generate_key()
+            device = await enroll(client, registry, key)
             for path in ("/auth/pair", "/auth/check"):
                 for _ in range(5):
                     assert (await client.post(path, content=b"")).status_code == 400
@@ -383,8 +385,6 @@ async def test_contrato_429_rate_limited(tmp_path, monkeypatch):
                     expected_detail="Limite de tentativas atingido.",
                 )
 
-            key = generate_key()
-            device = await enroll(client, registry, key)
             for _ in range(20):
                 raw = body("Oi")
                 headers = await proof(client, key, raw, device, path="/chat")
