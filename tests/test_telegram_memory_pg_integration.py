@@ -24,6 +24,8 @@ from elion.core.memory.enums import (
     MemoryStatus,
     SensitivityLevel,
 )
+from elion.core.memory.postgres_client import create_memory_backend_connection
+from elion.core.memory.postgres_context import set_memory_backend_context
 from elion.core.memory.proposals import MemoryProposalService
 from elion.core.memory.repository import MemoryRepository
 from elion.core.memory.versions import MemoryVersion
@@ -98,11 +100,13 @@ def test_remember_creates_pending_memory_and_bound_authorization():
         insert_owners(admin_url, [owner_id])
         commands, memory_repo, _ = _make_real_commands()
 
+        before_propose = datetime.now(timezone.utc)
         reply = commands.handle_propose(
             owner_id,
             "Prefere respostas objetivas em português.",
             telegram_user_id=1001,
         )
+        after_propose = datetime.now(timezone.utc)
 
         memory_id, current_version_id, status, sensitivity, _ = (
             _latest_memory_for_owner(admin_url, owner_id)
@@ -115,6 +119,11 @@ def test_remember_creates_pending_memory_and_bound_authorization():
         assert auth_status == AuthorizationStatus.PENDING.value
         assert target_version_id == current_version_id
         assert expires_at is not None
+        assert (
+            before_propose + timedelta(hours=23)
+            <= expires_at
+            <= after_propose + timedelta(hours=25)
+        )
         assert short_memory_id(memory_id) in reply
         assert memory_repo.list_active_memories(owner_id) == []
     finally:
@@ -160,6 +169,8 @@ def test_restart_instance_confirms_and_isolates_between_owners():
             telegram_user_id=1002,
             message_id=11,
         )
+        # Releitura no banco após as tentativas do dono B.
+        assert _latest_memory_for_owner(admin_url, owner_a)[2] == "active"
     finally:
         cleanup_and_check_residue(admin_url, [owner_a, owner_b])
 
@@ -196,15 +207,21 @@ def test_version_change_before_confirm_requires_redisplay_and_new_confirmation()
         assert v2_id != v1_id
 
         restarted, _, _ = _make_real_commands()
-        first_confirm = restarted.handle_confirm(
+        first_reply = restarted.handle_confirm_reply(
             owner_id,
             sid,
             telegram_user_id=1001,
             message_id=20,
         )
-        assert "mudou desde a última exibição" in first_confirm
-        assert "Versão alterada antes da confirmação." in first_confirm
+        assert "mudou desde a última exibição" in first_reply.text
+        assert "Versão alterada antes da confirmação." in first_reply.text
+        assert first_reply.on_sent is not None
+        # Antes da entrega confirmada ao Telegram, target_version_id segue em v1.
         assert _latest_memory_for_owner(admin_url, owner_id)[2] == "pending"
+        assert _latest_auth_for_memory(admin_url, owner_id, memory_id)[2] == v1_id
+
+        # Simula entrega confirmada: só agora o alvo da pending vai para v2.
+        first_reply.on_sent()
         assert _latest_auth_for_memory(admin_url, owner_id, memory_id)[2] == v2_id
 
         second_confirm = restarted.handle_confirm(
@@ -264,6 +281,19 @@ def test_duplicate_pending_authorizations_refused_in_real_postgres():
         )
         assert "mais de uma autorização pendente" in reply
         assert _latest_memory_for_owner(admin_url, owner_id)[2] == "pending"
+        with psycopg.connect(admin_url) as connection:
+            auth_rows = connection.execute(
+                """
+                SELECT status, confirmation_reference, granted_at, denied_at, revoked_at
+                FROM elion.memory_authorizations
+                WHERE owner_id = %s AND resource_id = %s
+                """,
+                (owner_id, memory_id),
+            ).fetchall()
+        assert len(auth_rows) == 2
+        assert all(
+            row == ("pending", None, None, None, None) for row in auth_rows
+        )
         assert memory_repo.list_active_memories(owner_id) == []
     finally:
         cleanup_and_check_residue(admin_url, [owner_id])
@@ -493,5 +523,39 @@ def test_find_and_update_pending_target_version_sql_and_isolation():
         )
         assert updated.target_version_id == v2_id
         assert _latest_auth_for_memory(admin_url, owner_a, memory_id)[2] == v2_id
+    finally:
+        cleanup_and_check_residue(admin_url, [owner_a, owner_b])
+
+
+def test_rls_isolates_without_owner_filter_as_elion_backend():
+    admin_url = require_lab_urls()
+    owner_a = uuid4()
+    owner_b = uuid4()
+
+    try:
+        insert_owners(admin_url, [owner_a, owner_b])
+        commands, _, _ = _make_real_commands()
+
+        commands.handle_propose(owner_a, "Memória RLS dono A.", telegram_user_id=1001)
+        commands.handle_propose(owner_b, "Memória RLS dono B.", telegram_user_id=1002)
+        mem_a_id = _latest_memory_for_owner(admin_url, owner_a)[0]
+        mem_b_id = _latest_memory_for_owner(admin_url, owner_b)[0]
+        auth_a_id = _latest_auth_for_memory(admin_url, owner_a, mem_a_id)[0]
+        auth_b_id = _latest_auth_for_memory(admin_url, owner_b, mem_b_id)[0]
+
+        for owner, expected_mem, expected_auth in (
+            (owner_a, mem_a_id, auth_a_id),
+            (owner_b, mem_b_id, auth_b_id),
+        ):
+            with create_memory_backend_connection() as connection:
+                set_memory_backend_context(connection, owner)
+                memory_rows = connection.execute(
+                    "SELECT memory_id, owner_id FROM elion.memories"
+                ).fetchall()
+                auth_rows = connection.execute(
+                    "SELECT authorization_id, owner_id FROM elion.memory_authorizations"
+                ).fetchall()
+            assert memory_rows == [(expected_mem, owner)]
+            assert auth_rows == [(expected_auth, owner)]
     finally:
         cleanup_and_check_residue(admin_url, [owner_a, owner_b])
