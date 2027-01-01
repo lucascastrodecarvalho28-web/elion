@@ -2,7 +2,7 @@
 
 **Versão:** 1.0 (desenho aprovado)
 **Data:** 30/12/2026
-**Status:** Desenho aprovado pelo Lucas; **Fatia 1 (PR #76, `ad78e51`), correção de setup A2 (PR #77, `127e88d`), Fatia 2 no Telegram (PR #78, `b322f41`) e integração PostgreSQL real da Fatia 2 (PR #79, `8fa61d0`) mergeadas na `main`**. As migrations #8 e #9 estão somente no repositório e **não foram aplicadas no Supabase remoto** (decisão separada após checklist somente leitura e backup). Etapas futuras (revalidação de `sensitive` expirada, interface HTTP/Android, extração automática, `pgvector` e `DELETE` físico) seguem pendentes.
+**Status:** Desenho aprovado pelo Lucas; **Fatia 1 (PR #76, `ad78e51`), correção de setup A2 (PR #77, `127e88d`), Fatia 2 no Telegram (PR #78, `b322f41`) e integração PostgreSQL real da Fatia 2 (PR #79, `8fa61d0`) mergeadas na `main`**. Em **01/01/2027**, as migrations **#8 e #9 foram aplicadas no Supabase remoto** (9/9 registradas) após checklist somente leitura e backup `pg_dump` novo (`424K`, `703` entradas TOC), com colunas, triggers, contagens (`1 memória, 1 versão, 0 autorizações, 2 usuários`) e RLS forçado nas 7 tabelas verificados (`pgvector` ausente). Baixar/criptografar o backup, limpeza de roles/identidade/memória de teste e etapas futuras (revalidação de `sensitive` expirada, interface HTTP/Android, extração automática, `pgvector` e `DELETE` físico) seguem pendentes.
 **Base de referência:** `main` em `a389c77797b1dd4afbd129fd203e943d8a1f142f`.
 
 ---
@@ -25,7 +25,7 @@ Definir como o usuário **vê, confirma, acompanha e revoga** o que o ELION lemb
 - **Transições no repositório** (`src/elion/core/memory/repository.py`): `activate_memory`, `archive_memory` e `expire_memory` (todas só a partir de `pending`, em transação com `FOR UPDATE`).
 - **Versionamento restrito a `pending`** (`src/elion/core/memory/repository.py`): `add_version` rejeita qualquer memória fora de `pending` (PR #69). `get_memory_versions` e `get_memory_version` já existem.
 - **Consulta de ativas** (`src/elion/core/memory/repository.py`): `list_active_memories(owner_id)` retorna ativas válidas, excluindo `credentials`, com versão atual e `source_ids`.
-- **Invariantes no banco (em arquivo, ainda não aplicadas no remoto)** (`supabase/migrations/20261229120000_enforce_memory_invariants.sql`): `CHECK (sensitivity <> 'credentials')`, proíbe `INSERT` direto como `active`, proíbe retorno para `pending`, bloqueia troca de `current_version_id` fora de `pending` ou na ativação e exige autorização `save`/`granted` não expirada.
+- **Invariantes no banco (aplicadas no Supabase remoto em 01/01/2027)** (`supabase/migrations/20261229120000_enforce_memory_invariants.sql`): `CHECK (sensitivity <> 'credentials')`, proíbe `INSERT` direto como `active`, proíbe retorno para `pending`, bloqueia troca de `current_version_id` fora de `pending` ou na ativação e exige autorização `save`/`granted` não expirada.
 
 ### Lacunas reais a fechar para sustentar esta experiência
 
@@ -143,4 +143,4 @@ Exemplo fictício de exibição:
 - **Vazamento entre usuários/canais:** manter RLS forçada e derivar `owner_id` exclusivamente do `IdentityResolver` / credencial autenticada.
 - **Memória revogada ainda no contexto:** não introduzir cache de memória sem invalidação; `list_active_memories` continua consultando o banco a cada turno.
 - **Expectativa sobre conversas antigas:** avisar explicitamente ao revogar que mensagens já salvas no chat não são alteradas.
-- **Defasagem entre migrations em arquivo e Supabase remoto:** enquanto as migrations #8 e (futura) #9 não forem aplicadas no remoto com checklist e backup, as garantias de banco valem apenas em laboratório local.
+- **Defasagem entre migrations em arquivo e Supabase remoto:** *mitigada em 01/01/2027* — as migrations #8 e #9 foram aplicadas no Supabase remoto (9/9 registradas) após checklist somente leitura e backup `pg_dump` novo (`424K`, `703` entradas TOC), com colunas, triggers e RLS forçado nas 7 tabelas verificados. Baixar/criptografar o backup segue pendente.
