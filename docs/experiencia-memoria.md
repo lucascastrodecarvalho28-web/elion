@@ -2,7 +2,7 @@
 
 **Versão:** 1.0 (desenho aprovado)
 **Data:** 30/12/2026
-**Status:** Desenho aprovado pelo Lucas; **implementação pendente** (Fatia 1 terá Plan próprio). Nenhum código, migration ou comportamento em produção foi alterado por este documento.
+**Status:** Desenho aprovado pelo Lucas; **Fatia 1 (PR #76, `ad78e51`), correção de setup A2 (PR #77, `127e88d`), Fatia 2 no Telegram (PR #78, `b322f41`) e integração PostgreSQL real da Fatia 2 (PR #79, `8fa61d0`) mergeadas na `main`**. As migrations #8 e #9 estão somente no repositório e **não foram aplicadas no Supabase remoto** (decisão separada após checklist somente leitura e backup). Etapas futuras (revalidação de `sensitive` expirada, interface HTTP/Android, extração automática, `pgvector` e `DELETE` físico) seguem pendentes.
 **Base de referência:** `main` em `a389c77797b1dd4afbd129fd203e943d8a1f142f`.
 
 ---
