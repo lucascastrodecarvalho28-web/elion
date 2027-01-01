@@ -1,9 +1,11 @@
 # Estado Atual do ELION
 
 **Versão:** 0.14
-**Atualização em 26/12/2026**
+**Atualização em 01/01/2027**
 
-**Atualização de 26/12/2026 (fechamento documental da B.6 / B.6.4).** As subetapas de implementação da B.6 foram concluídas na `main`: B.6.1 pelo PR #62 (merge `54b694e`), B.6.2 pelo PR #63 (merge `fb7556f`) e B.6.3 pelo PR #64 (merge `5f4cf50`), com as três branches (`feat/android-mascot-state-b6-1`, `feat/android-mascot-ui-b6-2` e `feat/android-mascot-art-b6-3`) excluídas (local e remota, sem força). A etapa B.6.4 corresponde a este fechamento documental em `docs/estado-atual.md`, usando `5f4cf50` (`5f4cf502e4b909375669906fbbffba37ae343ee6`) como commit de referência da implementação concluída. Os workflows pós-merge do PR #64 passaram: `Python tests` (`52005046081`) registrou `1.204` aprovados, `30` ignorados e zero falhas (`1204 passed, 30 skipped in 11.43s`); `Android debug APK` (`52005046020`) foi aprovado. A validação operacional e visual em aparelho Android físico permanece adiada; a conversa com IA real pelo Telegram e a prova visível de memória seguem pendentes; não há medições reais de bateria, desempenho ou memória do app. Não há plano formal aprovado de B.7 ou de implementação de voz. As seções 2.6, 2.9, 6, 7 e 8 trazem os detalhes e limitações.
+**Atualização de 01/01/2027 (Fatia 1, PR #77, Fatia 2 / PR #78 e PR #79).** A experiência de memória avançou na `main` (commit de referência `8fa61d0`) em quatro merges: **PR #76** (`ad78e51`, Fatia 1 — motor da memória e migration #9 somente em arquivo), **PR #77** (`127e88d`, correção do setup dos testes de integração A2 para o vínculo autorização→versão; ensaio local das 9 migrations em PostgreSQL 17 descartável verde e teste real A2 **17/17**), **PR #78** (`b322f41`, Fatia 2 — comandos de memória no Telegram com auditoria independente em 3 rodadas e correções; suíte completa no codespace com **1.296 aprovados, 35 ignorados e 0 falhas**) e **PR #79** (`8fa61d0`, testes de integração PostgreSQL real da Fatia 2; **26/26** somando com A2, incluindo RLS direto como `elion_backend` sem filtro de `owner_id`). No Supabase remoto nada foi alterado: **7 migrations aplicadas**; a 8ª e a 9ª permanecem somente no repositório e aplicá-las é decisão separada do Lucas após checklist somente leitura e backup. Leitura somente leitura da atividade real em 01/01/2027: **1 memória, 0 autorizações**. IA real pelo Telegram/app e prova visível de memória em uso real continuam pendentes — nada disso é validado por mock.
+
+**Histórico de 26/12/2026 (fechamento documental da B.6 / B.6.4).** As subetapas de implementação da B.6 foram concluídas na `main`: B.6.1 pelo PR #62 (merge `54b694e`), B.6.2 pelo PR #63 (merge `fb7556f`) e B.6.3 pelo PR #64 (merge `5f4cf50`), com as três branches (`feat/android-mascot-state-b6-1`, `feat/android-mascot-ui-b6-2` e `feat/android-mascot-art-b6-3`) excluídas (local e remota, sem força). A etapa B.6.4 corresponde a este fechamento documental em `docs/estado-atual.md`, usando `5f4cf50` (`5f4cf502e4b909375669906fbbffba37ae343ee6`) como commit de referência da implementação concluída. Os workflows pós-merge do PR #64 passaram: `Python tests` (`52005046081`) registrou `1.204` aprovados, `30` ignorados e zero falhas (`1204 passed, 30 skipped in 11.43s`); `Android debug APK` (`52005046020`) foi aprovado. A validação operacional e visual em aparelho Android físico permanece adiada; a conversa com IA real pelo Telegram e a prova visível de memória seguem pendentes; não há medições reais de bateria, desempenho ou memória do app. Não há plano formal aprovado de B.7 ou de implementação de voz. As seções 2.6, 2.9, 6, 7 e 8 trazem os detalhes e limitações.
 
 **Histórico de 26/12/2026 (pós-PR #60).** A correção de invalidação local durável e coordenada da sessão Android foi concluída pelo PR #60, mesclado na `main` no commit de merge `9bbf1d1` (`9bbf1d131389ad3e93f87d3f94887c11457fe7ca`), com a branch `fix/android-session-invalidation` excluída (local e remota). A `main` está em `9bbf1d1`. Os workflows Python (`51936504719`) e Android (`51936504730`) pós-merge passaram: o workflow Python registrou `1.204` testes aprovados, `30` ignorados, zero falhas e zero erros de coleta (`1204 passed, 30 skipped in 11.40s`); o workflow Android aprovou os testes JVM (`testDebugUnitTest`), a compilação do APK debug (`assembleDebug`) e a publicação do artefato `elion-debug-apk`. A validação operacional em aparelho real continua sendo a próxima pendência prioritária. Não há garantia absoluta de invalidação durável em disco sob encerramento abrupto ou falha total de escrita; as garantias e limitações residuais estão nas seções 2.9 e 6. Não há plano formal aprovado de B.6. A seção 2.9 registra o bloco B e a seção 8 apresenta a fila.
 
@@ -96,6 +98,13 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Os demais testes reais não rodaram contra o Supabase remoto. A validação operacional de RLS da consulta da A1 continua pendente.
 - Os acessos temporários de teste e a proteção das cópias do backup seguem pendentes de decisão do Lucas. Os detalhes ficam fora deste repositório público.
 
+**Experiência de Memória — Fatia 1, PR #77, Fatia 2 e PR #79 (01/01/2027):**
+- **Fatia 1 — motor e migration #9 (PR #76, merge `ad78e51`):** vínculo da autorização à versão exata (`target_version_id`, FK composta por dono), proteção contra alteração de `target_version_id` em autorização `granted`, `revocation_confirmation_reference`, filtro de validade em `list_memories_with_sources` e `used_memory_ids` no resultado do assistente. A migration #9 (`20261230120000_bind_memory_authorization_version.sql`), assim como a #8 (`20261229120000_enforce_memory_invariants.sql`), existe **somente como arquivo no repositório**.
+- **Correção de setup dos testes de integração A2 (PR #77, merge `127e88d`):** ajustou `tests/test_memory_a2_integration.py` para o vínculo autorização→versão (`target_version_id`), incluindo cenário de `target_version_id` `NULL` e comentário honesto de isolamento entre donos. Ensaio local descartável em PostgreSQL 17: **9/9 migrations** aplicadas do zero e teste real A2 **17/17**.
+- **Fatia 2 — comandos no Telegram (PR #78, merge `b322f41`):** comandos `/lembrar`, `/confirmar`, `/recusar`, `/memorias`, `/revogar`, confirmações literais `SIM, SALVAR` / `SIM, EXCLUIR` e rodapé discreto de memória usada. Decisões fechadas: memória sensível via `--sensivel` (sem classificador automático), heurística conservadora/calibrada para `credentials` na entrada do Telegram (a trava do motor segue garantia principal), expiração de pendente em 24h (aplicada na listagem, no detalhe, na confirmação e na recusa), `sensitive` com validade de 90 dias a partir da ativação (fluxo de revalidação fora desta fatia) e `SIM, EXCLUIR <id>` literal. Passou por auditoria independente em 3 rodadas com correções (incluindo vínculo de `target_version_id` na criação da pendente, atualização pós-envio confirmado no Telegram e retomada idempotente de estados parciais `denied`/`expired`/`granted`/`revoked` com memória `pending`). Suíte completa no codespace: **1.296 aprovados, 35 ignorados e 0 falhas**.
+- **Integração PostgreSQL real da Fatia 2 (PR #79, merge `8fa61d0`):** `tests/test_telegram_memory_pg_integration.py`, validando contra PostgreSQL 17 real (26/26 somando com A2 no codespace), incluindo janela de TTL de 24h, duplicidade de pendentes, troca de versão, retomada de estados parciais, validade de `sensitive` e **verificação direta de RLS como `elion_backend` sem filtro de `owner_id`**.
+- **Estado do Supabase remoto (inalterado em 01/01/2027):** **7 migrations aplicadas**; a 8ª e a 9ª permanecem **somente no repositório**. Aplicá-las no remoto é decisão separada do Lucas, depois de checklist somente leitura e backup. Leitura somente leitura da atividade real em 01/01/2027: **1 memória, 0 autorizações**.
+
 **Validação do Memory Repository em 05/12/2026:**
 - PostgreSQL 17.12.
 - Banco isolado `elion_memory_integration`.
@@ -175,6 +184,10 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Etapa 4: fallback validado sem `ELION_MEMORY_DATABASE_URL` e com URL de memória inválida; o bot respondeu normalmente nos dois casos.
 - A conversa com IA real pelo Telegram, a prova visível de memória na resposta e a validação operacional de RLS da consulta da A1 continuam pendentes.
 
+**Comandos de memória no Telegram — Fatia 2 (PR #78, merge `b322f41`, 01/01/2027):**
+- Comandos implementados em `src/elion/interfaces/telegram_memory.py` e ligados ao `TelegramInterface`: `/lembrar` (com `--sensivel`), `/confirmar`, `/recusar`, `/memorias`, `/revogar`, frases literais `SIM, SALVAR` / `SIM, EXCLUIR` e rodapé discreto com os IDs curtos das memórias efetivamente usadas na resposta.
+- Esses comandos foram validados por testes unitários, auditoria independente em 3 rodadas e integração PostgreSQL real (PR #79). A conversa com **IA real** pelo Telegram e a prova visível de memória em uso real **não** foram validadas por mock e continuam pendentes.
+
 ### 2.5 Inicialização
 - main_telegram.py.
 - Seleção por ELION_PROVIDER.
@@ -184,6 +197,9 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
+- **Integração PostgreSQL real da Fatia 2 (PR #79, `8fa61d0`, em 01/01/2027):** `tests/test_telegram_memory_pg_integration.py` validado contra PostgreSQL 17 descartável no codespace, com **26/26 aprovados** somando com `tests/test_memory_a2_integration.py`, incluindo verificação direta de RLS como `elion_backend` sem filtro de `owner_id`. As migrations #8 e #9 foram aplicadas somente nesse laboratório descartável, não no Supabase remoto.
+- **Suíte completa após a Fatia 2 no Telegram (PR #78, `b322f41`, em 01/01/2027):** executada no codespace com **1.296 aprovados, 35 ignorados e 0 falhas**. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+- **Integração real A2 após correção de setup (PR #77, `127e88d`, em 01/01/2027):** ensaio local em PostgreSQL 17 descartável com **9/9 migrations** aplicadas do zero e `tests/test_memory_a2_integration.py` com **17/17 aprovados** (0 falhas).
 - Suíte completa sem banco pós-merge da B.6.3 (PR #64, identidade visual Cápsula Viva), no commit de referência `5f4cf50`, em 26/12/2026, executada no GitHub Actions pelo workflow Python (`52005046081`): 1.204 aprovados, 30 ignorados e zero falhas (`1204 passed, 30 skipped in 11.43s`), confirmados independentemente pelo Sol. A execução não configurou as URLs dos bancos de laboratório; os 30 testes ignorados não contam como aprovados e não representam validação operacional.
 - Workflow Android pós-merge da B.6.3 (PR #64), no commit `5f4cf50`, em 26/12/2026 (`52005046020`): testes JVM Android (`testDebugUnitTest`), compilação do APK debug (`assembleDebug`) e publicação do artefato `elion-debug-apk` aprovados no GitHub Actions. Os testes JVM não substituem validação operacional ou visual em aparelho físico, nem medições reais de bateria, desempenho ou memória.
 - Workflows pós-merge da B.6.2 (PR #63, `fb7556f`) em 26/12/2026: `Python tests` (`52002705781`) e `Android debug APK` (`52002705727`) aprovados no GitHub Actions.
@@ -343,21 +359,28 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - main_telegram.py
 - src/elion/core/
 - src/elion/interfaces/telegram.py
+- src/elion/interfaces/telegram_memory.py
 - src/elion/core/context/assembly.py
 - src/elion/core/memory/
 - src/elion/core/memory/identity_resolver.py
 - src/elion/core/memory/proposals.py
 - src/elion/core/memory/authorization_repository.py
+- docs/experiencia-memoria.md
 - supabase/migrations/20261207170000_create_memory_authorizations.sql
 - supabase/migrations/20261112215828_create_elion_identity.sql
 - supabase/migrations/20261203090000_create_global_memory_core.sql
 - supabase/migrations/20261203214431_secure_elion_identity.sql
 - supabase/migrations/20261203221842_secure_global_memory.sql
 - supabase/migrations/20261204100000_secure_identity_resolver_role.sql
+- supabase/migrations/20261229120000_enforce_memory_invariants.sql (somente no repositório; não aplicada no remoto)
+- supabase/migrations/20261230120000_bind_memory_authorization_version.sql (somente no repositório; não aplicada no remoto)
 - supabase/drafts/secure_identity_resolver_review.sql
 - tests/test_telegram_interface.py
+- tests/test_telegram_memory_commands.py
+- tests/test_telegram_memory_pg_integration.py
 - tests/test_telegram_startup.py
 - tests/test_telegram_memory_integration.py
+- tests/test_memory_a2_integration.py
 - tests/test_context_assembly.py
 - tests/test_assistant_memory.py
 - tests/test_memory_repository.py
@@ -394,6 +417,9 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - ELION_MEMORY_DATABASE_URL (opcional; sem ela, o assistente roda sem repositório de memória).
 
 ## 6. Limitações atuais
+- **Supabase remoto em 01/01/2027:** apenas **7 migrations** estão aplicadas no remoto; a 8ª (`20261229120000_enforce_memory_invariants.sql`) e a 9ª (`20261230120000_bind_memory_authorization_version.sql`) existem **somente no repositório**. Aplicá-las no remoto exige decisão separada do Lucas, checklist somente leitura e backup antes. Leitura somente leitura em 01/01/2027 registrou **1 memória, 0 autorizações**.
+- **Fatia 2 (Telegram):** o fluxo de revalidação de memórias `sensitive` após 90 dias ficou fora da Fatia 2 (após vencer, a memória sai de `list_active_memories`, continua visível em `/memorias` como expirada e revogável). A heurística de `credentials` no `/lembrar` é apenas primeira barreira; a trava do motor segue como garantia principal.
+- **Limpeza pendente:** identidade/memória de teste e roles de teste permanecem pendentes de decisão de limpeza.
 - Canal real do Telegram validado em 19/12/2026 com provedor mock; a validação não cobre IA real nem prova visível de memória na resposta.
 - IA real pelo Telegram ainda não validada.
 - O isolamento de turnos da D2 vale dentro de um processo com um `SessionManager` compartilhado. O despacho de atualizações do Telegram permanece sequencial.
@@ -438,7 +464,11 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 
 ## 7. Qualidade e validação
 
-**Última execução completa.** A suíte sem banco registrou 1.204 aprovados, 30 ignorados e zero falhas (`1204 passed, 30 skipped in 11.43s`) em 26/12/2026, no commit de referência `5f4cf50`, após o merge do PR #64 (B.6.3), executada no GitHub Actions pelo workflow Python (`52005046081`) e confirmada independentemente pelo Sol. A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+**Última execução completa (01/01/2027, pós-PR #78).** A suíte completa no codespace registrou **1.296 aprovados, 35 ignorados e 0 falhas** após o merge da Fatia 2 no Telegram (PR #78, `b322f41`), precedida por auditoria independente em 3 rodadas com correções. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+
+**Integração PostgreSQL real em 01/01/2027 (PR #77 e PR #79).** Em PostgreSQL 17 descartável no codespace, com as 9 migrations do repositório aplicadas do zero: **PR #77** (`127e88d`) aprovou `tests/test_memory_a2_integration.py` (**17/17**, 0 falhas); **PR #79** (`8fa61d0`) adicionou `tests/test_telegram_memory_pg_integration.py`, totalizando **26/26 aprovados** somando com A2, incluindo verificação direta de RLS como `elion_backend` sem filtro de `owner_id`. Nenhuma migration nova foi aplicada no Supabase remoto (7 aplicadas; 8ª e 9ª somente no repositório; leitura somente leitura em 01/01/2027: **1 memória, 0 autorizações**).
+
+**Execução anterior (26/12/2026, pós-B.6.3 / PR #64).** A suíte sem banco registrou 1.204 aprovados, 30 ignorados e zero falhas (`1204 passed, 30 skipped in 11.43s`) em 26/12/2026, no commit de referência `5f4cf50`, após o merge do PR #64 (B.6.3), executada no GitHub Actions pelo workflow Python (`52005046081`) e confirmada independentemente pelo Sol. A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
 
 **Execução anterior (26/12/2026, pós-PR #60).** A suíte sem banco registrou 1.204 aprovados, 30 ignorados, zero falhas e zero erros de coleta (`1204 passed, 30 skipped in 11.40s`) em 26/12/2026, na `main` em `9bbf1d1`, após o merge do PR #60, executada no GitHub Actions pelo workflow Python (`51936504719`). A execução não configurou as URLs dos bancos de laboratório. Teste ignorado nunca conta como aprovado e não representa validação operacional.
 
@@ -550,7 +580,22 @@ Os testes automatizados não substituem validações de serviços externos, audi
 5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
 6. Evoluir a integração do Pense Bem e das automações.
 
-**Fila em 26/12/2026 (fechamento documental da B.6 / B.6.4)**
+**Fila em 01/01/2027 (pós-PR #79)**
+
+- **Concluído na `main` até `8fa61d0`:** PR #76 (`ad78e51`, Fatia 1 da experiência de memória), PR #77 (`127e88d`, setup dos testes de integração A2, 17/17 no PostgreSQL 17 descartável), PR #78 (`b322f41`, Fatia 2 no Telegram com 1.296 aprovados / 35 ignorados / 0 falhas no codespace) e PR #79 (`8fa61d0`, integração PostgreSQL real da Fatia 2, 26/26 somando com A2 e RLS direto como `elion_backend`).
+- **Agora (decisões e validações pendentes reais):**
+  - Decisão sobre aplicar as migrations #8 e #9 no Supabase remoto (hoje 7 aplicadas; 8ª e 9ª só no repositório; requer checklist somente leitura e backup antes).
+  - Conversa com IA real pelo Telegram/app, com aprovação separada de provedor real.
+  - Prova visível de memória em uso real (não validada por mock).
+- **Depois:**
+  - Limpeza de identidade/memória de teste e roles de teste.
+  - Validação operacional e visual em aparelho Android físico, `AndroidKeyStore` e TLS (adiada).
+  - Fluxo de revalidação de memórias `sensitive` expiradas (90 dias) e interface de memória no app/HTTP (fora da Fatia 2).
+- **Estacionado (sem plano/aprovação própria):**
+  - Bloco C de **voz**, com aprovação própria.
+  - Demais itens e limitações residuais anteriores preservados abaixo.
+
+**Histórico da fila em 26/12/2026 (fechamento documental da B.6 / B.6.4)**
 
 - Subetapas de implementação do bloco B concluídas até a B.6.3: B.1 (PR #52, `8c80bc8`), B.2 (PR #53, `92ca99a`), B.3 (PR #54, `c28a94f`), B.4 (PR #55, `8a1c3fa`), B.5 (PR #58, `e3d45a1`), correção da invalidação local (PR #60, `9bbf1d1`), B.6.1 (PR #62, `54b694e`), B.6.2 (PR #63, `fb7556f`) e B.6.3 (PR #64, `5f4cf50`, commit de referência da implementação concluída). A B.6.4 realiza este fechamento documental.
 - Branches `feat/android-mascot-state-b6-1`, `feat/android-mascot-ui-b6-2` e `feat/android-mascot-art-b6-3` excluídas (local e remota, sem força) após os merges confirmados.
