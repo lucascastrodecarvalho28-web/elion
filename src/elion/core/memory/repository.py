@@ -296,11 +296,20 @@ class MemoryRepository:
         memory_id,
         owner_id,
         authorization_id,
+        *,
+        valid_until: datetime | None = None,
     ) -> None:
         """Ativa uma memória pendente somente com autorização concedida."""
         self._validate_uuid(memory_id, "memory_id")
         self._validate_uuid(owner_id, "owner_id")
         self._validate_uuid(authorization_id, "authorization_id")
+        if valid_until is not None:
+            if not isinstance(valid_until, datetime):
+                raise TypeError("valid_until precisa ser um datetime.")
+            if valid_until.tzinfo is None or valid_until.utcoffset() is None:
+                raise ValueError("valid_until precisa possuir fuso horário.")
+            if valid_until <= datetime.now(timezone.utc):
+                raise ValueError("valid_until precisa estar no futuro.")
 
         with self.connection_factory() as connection:
             self._set_user_context(connection, owner_id)
@@ -356,17 +365,36 @@ class MemoryRepository:
                         "A versão autorizada diverge da versão atual da memória."
                     )
 
-                cursor.execute(
-                    """
-                    UPDATE elion.memories
-                    SET status = %s,
-                        updated_at = now()
-                    WHERE memory_id = %s
-                      AND owner_id = %s
-                      AND status = 'pending'
-                    """,
-                    (MemoryStatus.ACTIVE.value, memory_id, owner_id),
-                )
+                if valid_until is None:
+                    cursor.execute(
+                        """
+                        UPDATE elion.memories
+                        SET status = %s,
+                            updated_at = now()
+                        WHERE memory_id = %s
+                          AND owner_id = %s
+                          AND status = 'pending'
+                        """,
+                        (MemoryStatus.ACTIVE.value, memory_id, owner_id),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        UPDATE elion.memories
+                        SET status = %s,
+                            valid_until = %s,
+                            updated_at = now()
+                        WHERE memory_id = %s
+                          AND owner_id = %s
+                          AND status = 'pending'
+                        """,
+                        (
+                            MemoryStatus.ACTIVE.value,
+                            valid_until,
+                            memory_id,
+                            owner_id,
+                        ),
+                    )
                 self._ensure_memory_row_updated(cursor)
 
     def archive_memory(
@@ -404,6 +432,56 @@ class MemoryRepository:
                     raise ValueError(
                         "A memória só pode ser arquivada com autorização "
                         "recusada."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (MemoryStatus.ARCHIVED.value, memory_id, owner_id),
+                )
+                self._ensure_memory_row_updated(cursor)
+
+    def archive_revoked_pending_memory(
+        self,
+        memory_id,
+        owner_id,
+        authorization_id,
+    ) -> None:
+        """Arquiva uma memória pendente cuja autorização save foi revogada."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+        self._validate_uuid(authorization_id, "authorization_id")
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                memory_row, authorization_row = (
+                    self._lock_memory_and_authorization(
+                        cursor,
+                        memory_id,
+                        owner_id,
+                        authorization_id,
+                    )
+                )
+                self._ensure_memory_pending(memory_row)
+                self._ensure_authorization_targets_memory(
+                    authorization_row,
+                    memory_id,
+                )
+
+                if (
+                    AuthorizationStatus(authorization_row[4])
+                    != AuthorizationStatus.REVOKED
+                ):
+                    raise ValueError(
+                        "A memória só pode ser arquivada por compensação com "
+                        "autorização revogada."
                     )
 
                 cursor.execute(
@@ -742,8 +820,9 @@ class MemoryRepository:
             MemoryStatus.ACTIVE,
             MemoryStatus.PENDING,
         ),
+        include_expired_active: bool = False,
     ) -> list[tuple[Memory, MemoryVersion, tuple[MemorySource, ...]]]:
-        """Lista memórias com fontes. A validade filtra apenas as ativas, preservando pendências."""
+        """Lista memórias com fontes. Por padrão filtra validade das ativas, preservando pendências."""
         self._validate_uuid(owner_id, "owner_id")
         if not isinstance(statuses, (tuple, list)) or not statuses:
             raise ValueError("statuses precisa conter ao menos um MemoryStatus.")
@@ -753,11 +832,23 @@ class MemoryRepository:
                 raise TypeError("Cada status precisa ser MemoryStatus.")
             status_values.append(status.value)
 
+        validity_clause = (
+            ""
+            if include_expired_active
+            else """
+                      AND (
+                          m.status <> 'active' OR (
+                              (m.valid_from IS NULL OR m.valid_from <= now())
+                              AND (m.valid_until IS NULL OR m.valid_until > now())
+                          )
+                      )"""
+        )
+
         with self.connection_factory() as connection:
             self._set_user_context(connection, owner_id)
             with connection.cursor() as cursor:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT
                         m.memory_id, m.owner_id, m.category, m.nature,
                         m.sensitivity, m.status, m.current_version_id,
@@ -781,13 +872,7 @@ class MemoryRepository:
                       ON s.source_id = vs.source_id
                      AND s.owner_id = m.owner_id
                     WHERE m.owner_id = %s
-                      AND m.status = ANY(%s)
-                      AND (
-                          m.status <> 'active' OR (
-                              (m.valid_from IS NULL OR m.valid_from <= now())
-                              AND (m.valid_until IS NULL OR m.valid_until > now())
-                          )
-                      )
+                      AND m.status = ANY(%s){validity_clause}
                       AND m.sensitivity <> 'credentials'
                     ORDER BY m.updated_at DESC, m.memory_id, s.source_id
                     """,

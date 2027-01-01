@@ -6,6 +6,7 @@ import pytest
 from uuid import uuid4
 
 from elion.core.assistant import ElionAssistant
+from elion.core.execution.metadata import AssistantResult
 from elion.interfaces.telegram import (
     TelegramInterface,
     create_telegram_application,
@@ -29,7 +30,9 @@ def make_update(user_id=123, chat_type="private", text="Olá, ELION!"):
 
 def make_interface():
     assistant = ElionAssistant()
-    assistant.process_message = Mock(return_value="Resposta de teste.")
+    assistant.process_message_result = Mock(
+        return_value=AssistantResult("Resposta de teste.")
+    )
     identity_resolver = Mock(return_value=uuid4())
 
     interface = TelegramInterface(
@@ -134,7 +137,7 @@ def test_usuario_autorizado():
     asyncio.run(interface.handle_message(update, None))
 
     interface.identity_resolver.assert_called_once_with("123")
-    assistant.process_message.assert_called_once_with(
+    assistant.process_message_result.assert_called_once_with(
         "Olá, ELION!",
         user_id=str(interface.identity_resolver.return_value),
         owner_id=interface.identity_resolver.return_value,
@@ -146,7 +149,7 @@ def test_usuario_autorizado():
 
 def test_identidade_nao_cadastrada_e_bloqueada():
     assistant = ElionAssistant()
-    assistant.process_message = Mock()
+    assistant.process_message_result = Mock()
     resolver = Mock(return_value=None)
 
     interface = TelegramInterface(
@@ -159,7 +162,7 @@ def test_identidade_nao_cadastrada_e_bloqueada():
     asyncio.run(interface.handle_message(update, None))
 
     resolver.assert_called_once_with("123")
-    assistant.process_message.assert_not_called()
+    assistant.process_message_result.assert_not_called()
     reply.assert_awaited_once_with(
         "Sua identidade ainda não está cadastrada no ELION."
     )
@@ -167,7 +170,7 @@ def test_identidade_nao_cadastrada_e_bloqueada():
 
 def test_falha_no_resolver_bloqueia_processamento():
     assistant = ElionAssistant()
-    assistant.process_message = Mock()
+    assistant.process_message_result = Mock()
     resolver = Mock(side_effect=RuntimeError("Falha simulada"))
 
     interface = TelegramInterface(
@@ -180,7 +183,7 @@ def test_falha_no_resolver_bloqueia_processamento():
     asyncio.run(interface.handle_message(update, None))
 
     resolver.assert_called_once_with("123")
-    assistant.process_message.assert_not_called()
+    assistant.process_message_result.assert_not_called()
     reply.assert_awaited_once_with(
         "Não foi possível validar sua identidade no momento."
     )
@@ -192,7 +195,7 @@ def test_usuario_nao_autorizado():
     asyncio.run(interface.handle_message(update, None))
 
     interface.identity_resolver.assert_not_called()
-    assistant.process_message.assert_not_called()
+    assistant.process_message_result.assert_not_called()
     reply.assert_awaited_once_with("Acesso não autorizado.")
 
 
@@ -202,7 +205,7 @@ def test_grupo_ignorado():
 
     asyncio.run(interface.handle_message(update, None))
 
-    assistant.process_message.assert_not_called()
+    assistant.process_message_result.assert_not_called()
     reply.assert_not_awaited()
 
 
@@ -212,7 +215,7 @@ def test_mensagem_sem_texto_ignorada():
 
     asyncio.run(interface.handle_message(update, None))
 
-    assistant.process_message.assert_not_called()
+    assistant.process_message_result.assert_not_called()
     reply.assert_not_awaited()
 
 
@@ -227,12 +230,12 @@ def test_update_incompleto_ignorado():
 
     asyncio.run(interface.handle_message(update, None))
 
-    assistant.process_message.assert_not_called()
+    assistant.process_message_result.assert_not_called()
 
 
 def test_resposta_longa_dividida():
     interface, assistant = make_interface()
-    assistant.process_message.return_value = "B" * 9000
+    assistant.process_message_result.return_value = AssistantResult("B" * 9000)
     update, reply = make_update()
 
     asyncio.run(interface.handle_message(update, None))
@@ -247,7 +250,7 @@ def test_resposta_longa_dividida():
 
 def test_erro_no_assistant():
     interface, assistant = make_interface()
-    assistant.process_message.side_effect = RuntimeError("Erro interno")
+    assistant.process_message_result.side_effect = RuntimeError("Erro interno")
     update, reply = make_update()
 
     asyncio.run(interface.handle_message(update, None))
@@ -284,9 +287,9 @@ def test_factory_cria_aplicacao():
     )
 
     assert application is not None
-    assert len(application.handlers[0]) == 1
+    assert len(application.handlers[0]) == 6
     assert application.update_processor.max_concurrent_updates == 1
-    assert bool(application.handlers[0][0].block)
+    assert all(bool(handler.block) for handler in application.handlers[0])
 
 
 def test_timeout_no_telegram_responde_texto_amigavel_e_libera_sessao():
