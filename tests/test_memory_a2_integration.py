@@ -267,9 +267,10 @@ def test_authorization_transitions_and_checks_in_real_postgres():
         insert_owners(admin_url, [owner_id])
         repository = MemoryAuthorizationRepository()
 
+        granted_proposal, _ = propose_memory(owner_id)
         granted = MemoryAuthorization(
             owner_id=owner_id,
-            resource_id=uuid4(),
+            resource_id=granted_proposal.memory_id,
             operation=AuthorizationOperation.SAVE,
         )
         repository.save_authorization(granted)
@@ -284,7 +285,7 @@ def test_authorization_transitions_and_checks_in_real_postgres():
             granted.authorization_id,
             owner_id,
             "confirmation-grant-1",
-            target_version_id=uuid4(),
+            target_version_id=granted_proposal.version_id,
         )
         assert granted_result.status == AuthorizationStatus.GRANTED
         assert granted_result.confirmation_reference == "confirmation-grant-1"
@@ -467,15 +468,16 @@ def test_activate_memory_rejects_authorization_from_another_owner():
     try:
         insert_owners(admin_url, [owner_a, owner_b])
         proposal, _ = propose_memory(owner_a)
+        other_proposal, _ = propose_memory(owner_b)
         repository, authorization = save_pending_authorization(
             owner_b,
-            proposal.memory_id,
+            other_proposal.memory_id,
         )
         repository.grant_authorization(
             authorization.authorization_id,
             owner_b,
             "confirmation-other-owner",
-            target_version_id=proposal.version_id,
+            target_version_id=other_proposal.version_id,
         )
 
         memory_repository = MemoryRepository()
@@ -501,14 +503,16 @@ def test_activate_memory_rejects_authorization_for_different_resource():
     try:
         insert_owners(admin_url, [owner_id])
         proposal, _ = propose_memory(owner_id)
+        other_proposal, _ = propose_memory(owner_id)
         repository, authorization = save_pending_authorization(
             owner_id,
-            uuid4(),
+            other_proposal.memory_id,
         )
         repository.grant_authorization(
             authorization.authorization_id,
             owner_id,
             "confirmation-wrong-resource",
+            target_version_id=other_proposal.version_id,
         )
 
         memory_repository = MemoryRepository()
@@ -913,26 +917,31 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
         )
         assert_direct_activation_blocked(proposal.memory_id, owner_id)
 
-        # Autorização granted de outro dono para o mesmo memory_id.
+        # Autorização granted de outro dono para proposta própria (FK composta impede grant para o mesmo memory_id de outro dono).
+        other_owner_proposal, _ = propose_memory(other_owner)
         _, other_owner_auth = save_pending_authorization(
             other_owner,
-            proposal.memory_id,
+            other_owner_proposal.memory_id,
         )
         auth_repo.grant_authorization(
             other_owner_auth.authorization_id,
             other_owner,
             "confirmation-db-other-owner",
-            target_version_id=proposal.version_id,
+            target_version_id=other_owner_proposal.version_id,
         )
         assert_direct_activation_blocked(proposal.memory_id, owner_id)
 
-        # Autorização granted do mesmo dono para outro resource_id.
-        _, other_resource_auth = save_pending_authorization(owner_id, uuid4())
+        # Autorização granted do mesmo dono para outro resource_id real.
+        other_resource_proposal, _ = propose_memory(owner_id)
+        _, other_resource_auth = save_pending_authorization(
+            owner_id,
+            other_resource_proposal.memory_id,
+        )
         auth_repo.grant_authorization(
             other_resource_auth.authorization_id,
             owner_id,
             "confirmation-db-other-resource",
-            target_version_id=uuid4(),
+            target_version_id=other_resource_proposal.version_id,
         )
         assert_direct_activation_blocked(proposal.memory_id, owner_id)
 
@@ -992,8 +1001,46 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
             )
         assert_direct_activation_blocked(proposal.memory_id, owner_id)
 
+        # Autorização granted save, mesmo dono e recurso, porém target_version_id NULL.
+        # Esse estado só nasce por INSERT direto, pois o trigger de imutabilidade
+        # bloqueia UPDATE para NULL em granted. Antes daqui não existe nenhuma
+        # autorização granted válida para proposal.memory_id, então a rejeição
+        # só pode vir do target_version_id NULL.
+        null_version_auth_id = uuid4()
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                INSERT INTO elion.memory_authorizations (
+                    authorization_id,
+                    owner_id,
+                    resource_id,
+                    operation,
+                    status,
+                    confirmation_reference,
+                    target_version_id,
+                    created_at,
+                    granted_at
+                ) VALUES (%s, %s, %s, 'save', 'granted', 'confirmation-db-null-version', NULL, now(), now())
+                """,
+                (null_version_auth_id, owner_id, proposal.memory_id),
+            )
+        assert_direct_activation_blocked(proposal.memory_id, owner_id)
+        with psycopg.connect(admin_url) as connection:
+            connection.execute(
+                """
+                UPDATE elion.memory_authorizations
+                SET status = 'revoked',
+                    revoked_at = now()
+                WHERE authorization_id = %s
+                """,
+                (null_version_auth_id,),
+            )
+
         # INSERT direto com status 'active' sem autorização e mesmo com autorização válida.
-        direct_active_memory_id = uuid4()
+        # No PostgreSQL o trigger BEFORE INSERT roda antes da checagem de PK, e o
+        # match garante que a rejeição veio do trigger (não de UniqueViolation).
+        direct_active_proposal, _ = propose_memory(owner_id)
+        direct_active_memory_id = direct_active_proposal.memory_id
         _, direct_active_auth = save_pending_authorization(
             owner_id,
             direct_active_memory_id,
@@ -1002,9 +1049,13 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
             direct_active_auth.authorization_id,
             owner_id,
             "confirmation-db-direct-insert-active",
+            target_version_id=direct_active_proposal.version_id,
         )
         for target_id in (uuid4(), direct_active_memory_id):
-            with pytest.raises(psycopg.errors.RaiseException):
+            with pytest.raises(
+                psycopg.errors.RaiseException,
+                match="diretamente com status active",
+            ):
                 with psycopg.connect(admin_url) as connection:
                     connection.execute(
                         """
@@ -1016,7 +1067,10 @@ def test_db_trigger_blocks_activation_without_valid_granted_authorization():
                         (target_id, owner_id, uuid4()),
                     )
 
-            with pytest.raises(psycopg.errors.RaiseException):
+            with pytest.raises(
+                psycopg.errors.RaiseException,
+                match="diretamente com status active",
+            ):
                 with create_memory_backend_connection() as connection:
                     set_memory_backend_context(connection, owner_id)
                     connection.execute(
@@ -1161,6 +1215,7 @@ def test_db_trigger_blocks_reactivation_from_non_pending_and_version_swap_on_act
             grant_after_archive.authorization_id,
             owner_id,
             "confirmation-db-grant-after-archive",
+            target_version_id=archived_proposal.version_id,
         )
 
         for target_status in ("active", "pending"):
