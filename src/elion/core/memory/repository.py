@@ -296,11 +296,20 @@ class MemoryRepository:
         memory_id,
         owner_id,
         authorization_id,
+        *,
+        valid_until: datetime | None = None,
     ) -> None:
         """Ativa uma memória pendente somente com autorização concedida."""
         self._validate_uuid(memory_id, "memory_id")
         self._validate_uuid(owner_id, "owner_id")
         self._validate_uuid(authorization_id, "authorization_id")
+        if valid_until is not None:
+            if not isinstance(valid_until, datetime):
+                raise TypeError("valid_until precisa ser um datetime.")
+            if valid_until.tzinfo is None or valid_until.utcoffset() is None:
+                raise ValueError("valid_until precisa possuir fuso horário.")
+            if valid_until <= datetime.now(timezone.utc):
+                raise ValueError("valid_until precisa estar no futuro.")
 
         with self.connection_factory() as connection:
             self._set_user_context(connection, owner_id)
@@ -356,17 +365,36 @@ class MemoryRepository:
                         "A versão autorizada diverge da versão atual da memória."
                     )
 
-                cursor.execute(
-                    """
-                    UPDATE elion.memories
-                    SET status = %s,
-                        updated_at = now()
-                    WHERE memory_id = %s
-                      AND owner_id = %s
-                      AND status = 'pending'
-                    """,
-                    (MemoryStatus.ACTIVE.value, memory_id, owner_id),
-                )
+                if valid_until is None:
+                    cursor.execute(
+                        """
+                        UPDATE elion.memories
+                        SET status = %s,
+                            updated_at = now()
+                        WHERE memory_id = %s
+                          AND owner_id = %s
+                          AND status = 'pending'
+                        """,
+                        (MemoryStatus.ACTIVE.value, memory_id, owner_id),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        UPDATE elion.memories
+                        SET status = %s,
+                            valid_until = %s,
+                            updated_at = now()
+                        WHERE memory_id = %s
+                          AND owner_id = %s
+                          AND status = 'pending'
+                        """,
+                        (
+                            MemoryStatus.ACTIVE.value,
+                            valid_until,
+                            memory_id,
+                            owner_id,
+                        ),
+                    )
                 self._ensure_memory_row_updated(cursor)
 
     def archive_memory(

@@ -423,3 +423,51 @@ class MemoryAuthorizationRepository:
             return None
 
         return self._from_row(row)
+
+    def find_pending_save_authorization(
+        self,
+        owner_id: UUID,
+        resource_id: UUID,
+    ) -> MemoryAuthorization | None:
+        """Busca a única autorização save pendente do proprietário para o recurso."""
+        self._validate_ids(resource_id, owner_id)
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        owner_id,
+                        resource_id,
+                        operation,
+                        authorization_id,
+                        status,
+                        confirmation_reference,
+                        created_at,
+                        granted_at,
+                        denied_at,
+                        revoked_at,
+                        expires_at,
+                        target_version_id
+                    FROM elion.memory_authorizations
+                    WHERE owner_id = %s
+                      AND resource_id = %s
+                      AND operation = 'save'
+                      AND status = 'pending'
+                    ORDER BY created_at DESC, authorization_id
+                    LIMIT 2
+                    """,
+                    (owner_id, resource_id),
+                )
+                rows = cursor.fetchall()
+
+        if not rows:
+            return None
+        if len(rows) > 1:
+            raise ValueError(
+                "Há mais de uma autorização pendente para esta memória."
+            )
+
+        return self._from_row(rows[0])
