@@ -26,6 +26,7 @@ from elion.core.memory.enums import (
 )
 from elion.core.memory.proposals import MemoryProposalService
 from elion.core.memory.repository import MemoryRepository
+from elion.core.memory.versions import MemoryVersion
 from elion.interfaces.telegram_memory import (
     SENSITIVE_REVALIDATION_DAYS,
     TelegramMemoryCommands,
@@ -182,13 +183,16 @@ def test_version_change_before_confirm_requires_redisplay_and_new_confirmation()
         assert loaded is not None
         source_ids = loaded[1].source_ids
 
-        v2_id = memory_repo.add_version(
-            memory_id,
-            owner_id,
+        version_2 = MemoryVersion(
+            memory_id=memory_id,
+            version_number=2,
             content="Versão alterada antes da confirmação.",
             confidence=0.95,
             source_ids=source_ids,
+            previous_version_id=v1_id,
         )
+        memory_repo.add_version(memory_id, owner_id, version_2, loaded[2])
+        v2_id = version_2.version_id
         assert v2_id != v1_id
 
         restarted, _, _ = _make_real_commands()
@@ -458,13 +462,16 @@ def test_find_and_update_pending_target_version_sql_and_isolation():
         memory_id, v1_id, _, _, _ = _latest_memory_for_owner(admin_url, owner_a)
         loaded = memory_repo.get_memory(memory_id, owner_a)
         assert loaded is not None
-        v2_id = memory_repo.add_version(
-            memory_id,
-            owner_a,
+        version_2 = MemoryVersion(
+            memory_id=memory_id,
+            version_number=2,
             content="Segunda versão para update_pending_target_version.",
             confidence=0.95,
             source_ids=loaded[1].source_ids,
+            previous_version_id=v1_id,
         )
+        memory_repo.add_version(memory_id, owner_a, version_2, loaded[2])
+        v2_id = version_2.version_id
 
         found_a = auth_repo.find_pending_save_authorization(owner_a, memory_id)
         assert found_a is not None
