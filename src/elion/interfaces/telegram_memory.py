@@ -470,6 +470,39 @@ class TelegramMemoryCommands:
                 )
             return "denied", None
 
+        revoked_auth = self._find_auth_by_status(
+            owner_id,
+            memory.memory_id,
+            AuthorizationStatus.REVOKED,
+        )
+        if revoked_auth is not None:
+            sid = short_memory_id(memory.memory_id)
+            try:
+                self.memory_repository.archive_revoked_pending_memory(
+                    memory.memory_id,
+                    owner_id,
+                    revoked_auth.authorization_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Falha ao arquivar memória após compensação revogada (%s).",
+                    type(exc).__name__,
+                )
+                return (
+                    "revoked",
+                    f"A autorização da proposta '{sid}' foi revogada, mas não foi "
+                    "possível arquivar a memória agora. Tente novamente.",
+                )
+            return "revoked", None
+
+        granted_auth = self._find_auth_by_status(
+            owner_id,
+            memory.memory_id,
+            AuthorizationStatus.GRANTED,
+        )
+        if granted_auth is not None:
+            return "granted", None
+
         return None, None
 
     def _resolve_by_status(
@@ -680,6 +713,24 @@ class TelegramMemoryCommands:
                             f"Proposta `{sid}` recusada e arquivada. "
                             "Ela não será usada pelo ELION."
                         )
+                    if resumed == "revoked":
+                        if partial_err is not None:
+                            return partial_err
+                        return (
+                            f"Proposta `{sid}` arquivada após revogação da autorização. "
+                            "Ela não será usada pelo ELION."
+                        )
+                    if resumed == "granted":
+                        confirm_cmd = (
+                            f"SIM, SALVAR {sid}"
+                            if memory.sensitivity == SensitivityLevel.SENSITIVE
+                            else f"/confirmar {sid}"
+                        )
+                        return (
+                            f"A proposta `{sid}` já teve a autorização concedida, mas a "
+                            f"ativação ainda não foi concluída. Envie `{confirm_cmd}` "
+                            "para tentar concluir."
+                        )
             return _format_memory_detail(memory, version, sources, now=now)
 
         status = MemoryStatus.PENDING if show_pending else MemoryStatus.ACTIVE
@@ -689,6 +740,7 @@ class TelegramMemoryCommands:
             include_expired_active=not show_pending,
         )
 
+        granted_pending_ids: set[UUID] = set()
         if show_pending:
             valid_items = []
             for item in items:
@@ -717,6 +769,10 @@ class TelegramMemoryCommands:
                         owner_id,
                         memory,
                     )
+                    if resumed == "granted":
+                        granted_pending_ids.add(memory.memory_id)
+                        valid_items.append(item)
+                        continue
                     if resumed is not None:
                         if partial_err is not None:
                             return partial_err
@@ -754,11 +810,16 @@ class TelegramMemoryCommands:
                 memory.sensitivity.value,
             )
             validity = _format_validity(memory, now=now)
+            orphan_note = (
+                " · Confirmação registrada (ativação pendente)"
+                if memory.memory_id in granted_pending_ids
+                else ""
+            )
 
             lines.append(
                 f'{idx}. `{sid}` (v{version.version_number}) — "{version.content}"\n'
                 f"   Origem: {source_label} · {source_desc} · {date_ref} · "
-                f"{sensitivity}{validity}"
+                f"{sensitivity}{validity}{orphan_note}"
             )
             if not show_pending:
                 snapshot[idx] = _SnapshotEntry(
@@ -853,6 +914,78 @@ class TelegramMemoryCommands:
                     partial_err
                     or f"Proposta `{sid}` recusada e arquivada. "
                     "Ela não será usada pelo ELION."
+                )
+            if resumed == "revoked":
+                return CommandReply(
+                    partial_err
+                    or f"Proposta `{sid}` arquivada após revogação da autorização. "
+                    "Ela não será usada pelo ELION."
+                )
+            if resumed == "granted":
+                now = self._clock()
+                granted_auth = self._find_auth_by_status(
+                    owner_id,
+                    memory.memory_id,
+                    AuthorizationStatus.GRANTED,
+                )
+                if granted_auth is None:
+                    return CommandReply(
+                        f"Não encontrei a autorização concedida da proposta '{sid}'. "
+                        "Nenhuma ativação foi feita."
+                    )
+                if (
+                    granted_auth.expires_at is not None
+                    and granted_auth.expires_at <= now
+                ):
+                    return CommandReply(
+                        f"A autorização concedida da proposta '{sid}' já expirou. "
+                        "Ela não foi ativada; crie uma nova proposta com /lembrar."
+                    )
+                if (
+                    memory.sensitivity == SensitivityLevel.SENSITIVE
+                    and not sensitive_phrase_used
+                ):
+                    return CommandReply(
+                        "Esta memória é sensível. Para ativar, envie exatamente: "
+                        f"SIM, SALVAR {sid}"
+                    )
+                if granted_auth.target_version_id is None:
+                    return CommandReply(
+                        f"A autorização concedida da proposta '{sid}' não está "
+                        "vinculada a uma versão. Ela não foi ativada; crie uma "
+                        "nova proposta com /lembrar."
+                    )
+                if granted_auth.target_version_id != memory.current_version_id:
+                    return CommandReply(
+                        f"A versão da autorização concedida da proposta '{sid}' "
+                        "diverge da versão atual. Ela não foi ativada; crie uma "
+                        "nova proposta com /lembrar."
+                    )
+                valid_until = (
+                    now + timedelta(days=SENSITIVE_REVALIDATION_DAYS)
+                    if memory.sensitivity == SensitivityLevel.SENSITIVE
+                    else None
+                )
+                try:
+                    self.memory_repository.activate_memory(
+                        memory.memory_id,
+                        owner_id,
+                        granted_auth.authorization_id,
+                        valid_until=valid_until,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Falha ao retomar ativação de memória já concedida (%s).",
+                        type(exc).__name__,
+                    )
+                    return CommandReply(
+                        f"A autorização da proposta '{sid}' já está concedida, "
+                        "mas não foi possível ativar a memória agora. Tente novamente."
+                    )
+                return CommandReply(
+                    f"Memória `{sid}` (v{version.version_number}) ativada. "
+                    "Ela poderá ser usada nas próximas respostas.\n"
+                    "Para ver ou desativar depois: `/memorias`"
                 )
             return CommandReply(
                 f"Não encontrei uma autorização pendente para a proposta '{sid}'. "
@@ -1045,6 +1178,18 @@ class TelegramMemoryCommands:
                 return (
                     f"Proposta `{sid}` recusada e arquivada. "
                     "Ela não será usada pelo ELION."
+                )
+            if resumed == "revoked":
+                if partial_err is not None:
+                    return partial_err
+                return (
+                    f"Proposta `{sid}` arquivada após revogação da autorização. "
+                    "Ela não será usada pelo ELION."
+                )
+            if resumed == "granted":
+                return (
+                    f"A proposta `{sid}` já teve a autorização concedida e aguarda "
+                    "ativação. Nenhuma alteração foi feita."
                 )
             return (
                 f"Não encontrei uma autorização pendente para a proposta '{sid}'. "

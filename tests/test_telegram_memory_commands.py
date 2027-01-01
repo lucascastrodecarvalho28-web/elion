@@ -57,6 +57,7 @@ class InMemoryStore:
         self.sources: dict[UUID, tuple] = {}
         self.authorizations: dict[UUID, object] = {}
         self.last_revoke_refs: dict[UUID, str] = {}
+        self.grant_calls = 0
         self.fail_activate: Exception | None = None
         self.fail_archive: Exception | None = None
         self.fail_expire_memory: Exception | None = None
@@ -166,6 +167,7 @@ class InMemoryStore:
         *,
         target_version_id,
     ):
+        self.grant_calls += 1
         auth = self.authorizations[authorization_id]
         assert auth.owner_id == owner_id
         assert auth.status == AuthorizationStatus.PENDING
@@ -247,6 +249,16 @@ class InMemoryStore:
         assert memory.owner_id == owner_id
         assert auth.owner_id == owner_id
         assert auth.status == AuthorizationStatus.DENIED
+        self.memories[memory_id] = replace(memory, status=MemoryStatus.ARCHIVED)
+
+    def archive_revoked_pending_memory(self, memory_id, owner_id, authorization_id):
+        if self.fail_archive is not None:
+            raise self.fail_archive
+        memory = self.memories[memory_id]
+        auth = self.authorizations[authorization_id]
+        assert memory.owner_id == owner_id
+        assert auth.owner_id == owner_id
+        assert auth.status == AuthorizationStatus.REVOKED
         self.memories[memory_id] = replace(memory, status=MemoryStatus.ARCHIVED)
 
     def expire_memory(self, memory_id, owner_id, authorization_id):
@@ -963,3 +975,122 @@ def test_detail_of_expired_pending_expires_auth_and_memory():
     assert "expirou" in detail
     assert store.authorizations[auth.authorization_id].status == AuthorizationStatus.EXPIRED
     assert store.memories[mem.memory_id].status == MemoryStatus.EXPIRED
+
+
+def test_resume_granted_pending_activates_without_regrant_and_checks_guards():
+    clock = FakeClock()
+    commands, store, _ = make_commands(clock)
+    owner_id = uuid4()
+
+    # Caso 1: granted válida + memória pending -> retoma ativação sem chamar grant de novo.
+    commands.handle_propose(owner_id, "Memória já concedida.", telegram_user_id=123)
+    mem = next(iter(store.memories.values()))
+    auth = next(iter(store.authorizations.values()))
+    sid = short_memory_id(mem.memory_id)
+    store.authorizations[auth.authorization_id] = replace(
+        auth,
+        status=AuthorizationStatus.GRANTED,
+        confirmation_reference="ref-previa",
+        granted_at=clock(),
+    )
+
+    listing = commands.handle_list(owner_id, "pendentes")
+    assert "Confirmação registrada (ativação pendente)" in listing
+
+    reply = commands.handle_confirm(owner_id, sid, telegram_user_id=123, message_id=2)
+    assert "ativada" in reply
+    assert store.grant_calls == 0
+    assert store.memories[mem.memory_id].status == MemoryStatus.ACTIVE
+
+    # Caso 2: granted com target_version_id divergente -> recusa sem ativar.
+    commands.handle_propose(owner_id, "Versão divergente.", telegram_user_id=123)
+    mem2 = [m for m in store.memories.values() if m.memory_id != mem.memory_id][0]
+    auth2 = [a for a in store.authorizations.values() if a.resource_id == mem2.memory_id][0]
+    sid2 = short_memory_id(mem2.memory_id)
+    store.authorizations[auth2.authorization_id] = replace(
+        auth2,
+        status=AuthorizationStatus.GRANTED,
+        confirmation_reference="ref-previa-2",
+        granted_at=clock(),
+        target_version_id=uuid4(),
+    )
+    div_reply = commands.handle_confirm(owner_id, sid2, telegram_user_id=123, message_id=3)
+    assert "diverge da versão atual" in div_reply
+    assert store.grant_calls == 0
+    assert store.memories[mem2.memory_id].status == MemoryStatus.PENDING
+
+    # Caso 3: granted com target_version_id NULL -> recusa sem ativar.
+    store.authorizations[auth2.authorization_id] = replace(
+        store.authorizations[auth2.authorization_id],
+        target_version_id=None,
+    )
+    null_reply = commands.handle_confirm(owner_id, sid2, telegram_user_id=123, message_id=4)
+    assert "não está vinculada a uma versão" in null_reply
+    assert store.memories[mem2.memory_id].status == MemoryStatus.PENDING
+
+    # Caso 4: granted expirada -> recusa sem ativar.
+    store.authorizations[auth2.authorization_id] = replace(
+        store.authorizations[auth2.authorization_id],
+        target_version_id=mem2.current_version_id,
+    )
+    clock.advance(timedelta(hours=25))
+    exp_reply = commands.handle_confirm(owner_id, sid2, telegram_user_id=123, message_id=5)
+    assert "já expirou" in exp_reply
+    assert store.memories[mem2.memory_id].status == MemoryStatus.PENDING
+
+
+@pytest.mark.parametrize("trigger", ["confirm", "deny", "list"])
+def test_resume_revoked_pending_archives_without_activating(trigger):
+    clock = FakeClock()
+    commands, store, _ = make_commands(clock)
+    owner_id = uuid4()
+
+    commands.handle_propose(owner_id, "Órfã revogada.", telegram_user_id=123)
+    mem = next(iter(store.memories.values()))
+    auth = next(iter(store.authorizations.values()))
+    sid = short_memory_id(mem.memory_id)
+    store.authorizations[auth.authorization_id] = replace(
+        auth,
+        status=AuthorizationStatus.REVOKED,
+        confirmation_reference="ref-previa",
+        granted_at=clock(),
+        revoked_at=clock(),
+    )
+
+    if trigger == "confirm":
+        reply = commands.handle_confirm(owner_id, sid, telegram_user_id=123, message_id=2)
+        assert "arquivada" in reply
+    elif trigger == "deny":
+        reply = commands.handle_deny(owner_id, sid, telegram_user_id=123, message_id=2)
+        assert "arquivada" in reply
+    else:
+        reply = commands.handle_list(owner_id, "pendentes")
+        assert "não tem memórias pendentes" in reply
+
+    assert store.memories[mem.memory_id].status == MemoryStatus.ARCHIVED
+    assert store.list_active_memories(owner_id) == []
+
+
+@pytest.mark.parametrize("bad_status", ["pending", "granted", "denied", "expired"])
+def test_archive_revoked_pending_memory_rejects_other_auth_statuses(bad_status):
+    connection = Mock()
+    connection.__enter__ = Mock(return_value=connection)
+    connection.__exit__ = Mock(return_value=False)
+    cursor = Mock()
+    cursor.__enter__ = Mock(return_value=cursor)
+    cursor.__exit__ = Mock(return_value=False)
+    connection.cursor.return_value = cursor
+
+    owner_id = uuid4()
+    memory_id = uuid4()
+    auth_id = uuid4()
+    version_id = uuid4()
+    cursor.fetchone.side_effect = [
+        (memory_id, owner_id, "pending", version_id),
+        (auth_id, owner_id, memory_id, "save", bad_status, "ref-1", None, version_id),
+    ]
+
+    repo = MemoryRepository(connection_factory=lambda: connection)
+    with pytest.raises(ValueError, match="revogada"):
+        repo.archive_revoked_pending_memory(memory_id, owner_id, auth_id)
+    assert cursor.execute.call_count == 2

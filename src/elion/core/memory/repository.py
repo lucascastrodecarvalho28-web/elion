@@ -447,6 +447,56 @@ class MemoryRepository:
                 )
                 self._ensure_memory_row_updated(cursor)
 
+    def archive_revoked_pending_memory(
+        self,
+        memory_id,
+        owner_id,
+        authorization_id,
+    ) -> None:
+        """Arquiva uma memória pendente cuja autorização save foi revogada."""
+        self._validate_uuid(memory_id, "memory_id")
+        self._validate_uuid(owner_id, "owner_id")
+        self._validate_uuid(authorization_id, "authorization_id")
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+            with connection.cursor() as cursor:
+                memory_row, authorization_row = (
+                    self._lock_memory_and_authorization(
+                        cursor,
+                        memory_id,
+                        owner_id,
+                        authorization_id,
+                    )
+                )
+                self._ensure_memory_pending(memory_row)
+                self._ensure_authorization_targets_memory(
+                    authorization_row,
+                    memory_id,
+                )
+
+                if (
+                    AuthorizationStatus(authorization_row[4])
+                    != AuthorizationStatus.REVOKED
+                ):
+                    raise ValueError(
+                        "A memória só pode ser arquivada por compensação com "
+                        "autorização revogada."
+                    )
+
+                cursor.execute(
+                    """
+                    UPDATE elion.memories
+                    SET status = %s,
+                        updated_at = now()
+                    WHERE memory_id = %s
+                      AND owner_id = %s
+                      AND status = 'pending'
+                    """,
+                    (MemoryStatus.ARCHIVED.value, memory_id, owner_id),
+                )
+                self._ensure_memory_row_updated(cursor)
+
     def expire_memory(
         self,
         memory_id,
