@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from elion.core.assistant import ElionAssistant
+from elion.core.execution.metadata import AssistantResult
 from elion.interfaces.api import auth
 from elion.interfaces.api.auth_storage import AuthStorage
 from elion.interfaces.api.pairing import PairingRegistry
@@ -72,7 +73,9 @@ def test_identidade_equivalente_ao_telegram_e_uso_unico(registry, request_proof)
     assert auth.authenticate(**request_proof) is None
 
     assistant = Mock(spec=ElionAssistant)
-    assistant.process_message.return_value = "ok"
+    assistant.process_message_result.return_value = AssistantResult(
+        "ok", used_memory_ids=()
+    )
     resolver = Mock(return_value=registry.owner_id)
     interface = TelegramInterface(assistant, frozenset({123}), identity_resolver=resolver)
     update = SimpleNamespace(
@@ -81,7 +84,7 @@ def test_identidade_equivalente_ao_telegram_e_uso_unico(registry, request_proof)
     )
     asyncio.run(interface.handle_message(update, None))
     resolver.assert_called_once_with("123")
-    assistant.process_message.assert_called_once_with(
+    assistant.process_message_result.assert_called_once_with(
         "Olá", user_id=identity.user_id, owner_id=identity.owner_id
     )
     assert not hasattr(identity, "session_id")

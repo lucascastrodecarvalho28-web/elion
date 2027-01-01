@@ -310,7 +310,12 @@ def test_handlers_sobrepostos_isolam_identidades_e_historicos(tmp_path, cancel_f
             await asyncio.wait_for(
                 interface.handle_message(second_update, None), timeout=5
             )
-            second_reply.assert_awaited_once_with("Resposta: Turno 456")
+            short_id_123 = str(memory_ids_by_owner[identities["123"]])[:8]
+            short_id_456 = str(memory_ids_by_owner[identities["456"]])[:8]
+            second_reply.assert_awaited_once_with(
+                f"Resposta: Turno 456\n\n_(Memória usada: {short_id_456} — /memorias para ver)_"
+            )
+            assert short_id_123 not in second_reply.await_args.args[0]
             assert first.done() == cancel_first
             first_reply.assert_not_awaited()
 
@@ -346,7 +351,12 @@ def test_handlers_sobrepostos_isolam_identidades_e_historicos(tmp_path, cancel_f
         if cancel_first:
             first_reply.assert_not_awaited()
         else:
-            first_reply.assert_awaited_once_with("Resposta: Turno 123")
+            short_id_123 = str(memory_ids_by_owner[identities["123"]])[:8]
+            short_id_456 = str(memory_ids_by_owner[identities["456"]])[:8]
+            first_reply.assert_awaited_once_with(
+                f"Resposta: Turno 123\n\n_(Memória usada: {short_id_123} — /memorias para ver)_"
+            )
+            assert short_id_456 not in first_reply.await_args.args[0]
 
         assert len(provider.conversations) == 2
         for external_id, conversation in zip(("456", "123"), provider.conversations):
