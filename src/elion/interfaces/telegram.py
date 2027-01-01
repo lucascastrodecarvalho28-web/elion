@@ -21,6 +21,7 @@ from elion.core.memory.identity_resolver import (
 )
 from elion.core.memory.proposals import MemoryProposalService
 from elion.interfaces.telegram_memory import (
+    CommandReply,
     TelegramMemoryCommands,
     format_used_memory_footer,
     match_sensitive_phrase,
@@ -195,7 +196,7 @@ class TelegramInterface:
         parts = text.split(maxsplit=1)
         return parts[1] if len(parts) > 1 else ""
 
-    async def _send_parts(self, message, text: str) -> None:
+    async def _send_parts(self, message, text: str) -> bool:
         for part in split_message(text):
             try:
                 await message.reply_text(part)
@@ -203,13 +204,17 @@ class TelegramInterface:
                 logger.exception(
                     "Não foi possível enviar a resposta ao Telegram."
                 )
-                break
+                return False
+        return True
 
-    async def _run_memory_command(self, update: Update, action) -> None:
-        authorized = await self._authorize_and_resolve(update)
-        if authorized is None:
-            return
-        message, user, text, internal_user_id = authorized
+    async def _execute_memory_action(
+        self,
+        message,
+        user,
+        text: str,
+        internal_user_id: UUID,
+        action,
+    ) -> None:
         try:
             reply = await self.run_work(
                 action,
@@ -234,7 +239,36 @@ class TelegramInterface:
                 )
             return
 
-        await self._send_parts(message, reply)
+        if isinstance(reply, CommandReply):
+            reply_text = reply.text
+            on_sent = reply.on_sent
+        else:
+            reply_text = reply
+            on_sent = None
+
+        delivered = await self._send_parts(message, reply_text)
+        if delivered and on_sent is not None:
+            try:
+                await self.run_work(on_sent)
+            except WorkRejected:
+                return
+            except Exception:
+                logger.exception(
+                    "Falha ao finalizar atualização pós-envio do comando de memória."
+                )
+
+    async def _run_memory_command(self, update: Update, action) -> None:
+        authorized = await self._authorize_and_resolve(update)
+        if authorized is None:
+            return
+        message, user, text, internal_user_id = authorized
+        await self._execute_memory_action(
+            message,
+            user,
+            text,
+            internal_user_id,
+            action,
+        )
 
     async def handle_remember(
         self,
@@ -260,7 +294,7 @@ class TelegramInterface:
         await self._run_memory_command(
             update,
             lambda owner_id, text, tg_user_id, msg_id: (
-                self.memory_commands.handle_confirm(
+                self.memory_commands.handle_confirm_reply(
                     owner_id,
                     self._extract_command_args(text),
                     telegram_user_id=tg_user_id,
@@ -338,7 +372,7 @@ class TelegramInterface:
             action = (
                 (
                     lambda owner_id, _text, tg_user_id, msg_id: (
-                        self.memory_commands.handle_confirm(
+                        self.memory_commands.handle_confirm_reply(
                             owner_id,
                             ref,
                             telegram_user_id=tg_user_id,
@@ -360,7 +394,13 @@ class TelegramInterface:
                     )
                 )
             )
-            await self._run_memory_command(update, action)
+            await self._execute_memory_action(
+                message,
+                user,
+                text,
+                internal_user_id,
+                action,
+            )
             return
 
         user_id = str(internal_user_id)
