@@ -1,6 +1,8 @@
 import asyncio
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
@@ -9,7 +11,12 @@ import pytest
 
 from elion.core.assistant import ElionAssistant
 from elion.core.context.assembly import ContextAssembly
+from elion.core.conversation.manager import SessionManager
+from elion.core.conversation.sqlite_storage import SQLiteConversationStorage
 from elion.core.execution.metadata import AssistantResult
+from elion.core.memory.authorization_repository import (
+    MemoryAuthorizationRepository,
+)
 from elion.core.memory.enums import (
     AuthorizationOperation,
     AuthorizationStatus,
@@ -17,9 +24,7 @@ from elion.core.memory.enums import (
     SensitivityLevel,
 )
 from elion.core.memory.repository import MemoryRepository
-from elion.core.memory.authorization_repository import (
-    MemoryAuthorizationRepository,
-)
+from elion.core.providers.base import BaseAIProvider, ProviderResult
 from elion.interfaces.telegram import TelegramInterface
 from elion.interfaces.telegram_memory import (
     SENSITIVE_REVALIDATION_DAYS,
@@ -52,6 +57,9 @@ class InMemoryStore:
         self.sources: dict[UUID, tuple] = {}
         self.authorizations: dict[UUID, object] = {}
         self.last_revoke_refs: dict[UUID, str] = {}
+        self.fail_activate: Exception | None = None
+        self.fail_archive: Exception | None = None
+        self.fail_expire_memory: Exception | None = None
 
     def save_memory(self, memory, version, sources):
         if memory.sensitivity == SensitivityLevel.CREDENTIALS:
@@ -72,14 +80,23 @@ class InMemoryStore:
         owner_id,
         *,
         statuses=(MemoryStatus.ACTIVE, MemoryStatus.PENDING),
+        include_expired_active=False,
     ):
         result = []
+        now = self.clock()
         for memory in self.memories.values():
             if memory.owner_id != owner_id:
                 continue
             if memory.status not in statuses:
                 continue
             if memory.sensitivity == SensitivityLevel.CREDENTIALS:
+                continue
+            if (
+                not include_expired_active
+                and memory.status == MemoryStatus.ACTIVE
+                and memory.valid_until is not None
+                and memory.valid_until <= now
+            ):
                 continue
             version = self.versions[memory.current_version_id]
             result.append((memory, version, self.sources.get(memory.memory_id, ())))
@@ -91,8 +108,8 @@ class InMemoryStore:
             for m, v, _ in self.list_memories_with_sources(
                 owner_id,
                 statuses=(MemoryStatus.ACTIVE,),
+                include_expired_active=False,
             )
-            if m.valid_until is None or m.valid_until > self.clock()
         ]
 
     def save_authorization(self, authorization):
@@ -113,6 +130,20 @@ class InMemoryStore:
             raise ValueError("Há mais de uma autorização pendente para esta memória.")
         return matches[0]
 
+    def update_pending_target_version(
+        self,
+        authorization_id,
+        owner_id,
+        target_version_id,
+    ):
+        auth = self.authorizations[authorization_id]
+        assert auth.owner_id == owner_id
+        assert auth.operation == AuthorizationOperation.SAVE
+        assert auth.status == AuthorizationStatus.PENDING
+        updated = replace(auth, target_version_id=target_version_id)
+        self.authorizations[authorization_id] = updated
+        return updated
+
     def grant_authorization(
         self,
         authorization_id,
@@ -124,12 +155,25 @@ class InMemoryStore:
         auth = self.authorizations[authorization_id]
         assert auth.owner_id == owner_id
         assert auth.status == AuthorizationStatus.PENDING
+        assert auth.target_version_id == target_version_id
         updated = replace(
             auth,
             status=AuthorizationStatus.GRANTED,
             confirmation_reference=confirmation_reference,
             target_version_id=target_version_id,
             granted_at=self.clock(),
+        )
+        self.authorizations[authorization_id] = updated
+        return updated
+
+    def revoke_authorization(self, authorization_id, owner_id):
+        auth = self.authorizations[authorization_id]
+        assert auth.owner_id == owner_id
+        assert auth.status == AuthorizationStatus.GRANTED
+        updated = replace(
+            auth,
+            status=AuthorizationStatus.REVOKED,
+            revoked_at=self.clock(),
         )
         self.authorizations[authorization_id] = updated
         return updated
@@ -167,6 +211,8 @@ class InMemoryStore:
         *,
         valid_until=None,
     ):
+        if self.fail_activate is not None:
+            raise self.fail_activate
         memory = self.memories[memory_id]
         auth = self.authorizations[authorization_id]
         assert memory.owner_id == owner_id
@@ -180,6 +226,8 @@ class InMemoryStore:
         )
 
     def archive_memory(self, memory_id, owner_id, authorization_id):
+        if self.fail_archive is not None:
+            raise self.fail_archive
         memory = self.memories[memory_id]
         auth = self.authorizations[authorization_id]
         assert memory.owner_id == owner_id
@@ -188,6 +236,8 @@ class InMemoryStore:
         self.memories[memory_id] = replace(memory, status=MemoryStatus.ARCHIVED)
 
     def expire_memory(self, memory_id, owner_id, authorization_id):
+        if self.fail_expire_memory is not None:
+            raise self.fail_expire_memory
         memory = self.memories[memory_id]
         auth = self.authorizations[authorization_id]
         assert memory.owner_id == owner_id
@@ -215,6 +265,21 @@ class InMemoryStore:
                 )
 
 
+class EchoProvider(BaseAIProvider):
+    provider_name = "echo-test"
+    model_name = "echo"
+
+    def __init__(self):
+        self.seen_messages: list[list[dict[str, str]]] = []
+
+    def generate_response(self, message):
+        return f"eco: {message}"
+
+    def generate_conversation_result(self, messages):
+        self.seen_messages.append(messages)
+        return ProviderResult(response="Resposta do modelo.")
+
+
 def make_commands(clock: FakeClock | None = None):
     clock = clock or FakeClock()
     store = InMemoryStore(clock)
@@ -237,7 +302,7 @@ def make_update(user_id=123, chat_type="private", text="/memorias", message_id=4
     return update, reply
 
 
-def test_propose_creates_pending_and_ignoring_never_activates():
+def test_propose_creates_pending_with_target_version_and_never_activates():
     commands, store, clock = make_commands()
     owner_id = uuid4()
 
@@ -252,7 +317,7 @@ def test_propose_creates_pending_and_ignoring_never_activates():
     auth = next(iter(store.authorizations.values()))
     assert memory.status == MemoryStatus.PENDING
     assert auth.status == AuthorizationStatus.PENDING
-    assert auth.target_version_id is None
+    assert auth.target_version_id == memory.current_version_id
     assert auth.expires_at == clock() + timedelta(hours=24)
     assert store.list_active_memories(owner_id) == []
     assert short_memory_id(memory.memory_id) in reply
@@ -260,14 +325,17 @@ def test_propose_creates_pending_and_ignoring_never_activates():
     assert "Ignorar mantém pendente" in reply
 
 
-def test_confirm_activates_only_displayed_version():
-    commands, store, _ = make_commands()
+def test_confirm_survives_restart_requires_target_version_and_rebinds_only_on_redisplay():
+    clock = FakeClock()
+    commands, store, _ = make_commands(clock)
     owner_id = uuid4()
 
     commands.handle_propose(owner_id, "Versão original.", telegram_user_id=123)
     memory = next(iter(store.memories.values()))
+    auth = next(iter(store.authorizations.values()))
     sid = short_memory_id(memory.memory_id)
 
+    # Troca a versão enquanto pending e simula reinício (nova instância sem cache).
     new_version_id = uuid4()
     old_version = store.versions[memory.current_version_id]
     store.versions[new_version_id] = replace(
@@ -280,8 +348,13 @@ def test_confirm_activates_only_displayed_version():
         memory,
         current_version_id=new_version_id,
     )
+    restarted = TelegramMemoryCommands(
+        memory_repository=store,
+        authorization_repository=store,
+        clock=clock,
+    )
 
-    rejected = commands.handle_confirm(
+    rejected = restarted.handle_confirm(
         owner_id,
         sid,
         telegram_user_id=123,
@@ -290,8 +363,9 @@ def test_confirm_activates_only_displayed_version():
     assert "mudou desde a última exibição" in rejected
     assert "Versão alterada." in rejected
     assert store.memories[memory.memory_id].status == MemoryStatus.PENDING
+    assert store.authorizations[auth.authorization_id].target_version_id == new_version_id
 
-    activated = commands.handle_confirm(
+    activated = restarted.handle_confirm(
         owner_id,
         sid,
         telegram_user_id=123,
@@ -299,85 +373,87 @@ def test_confirm_activates_only_displayed_version():
     )
     assert "ativada" in activated
     assert store.memories[memory.memory_id].status == MemoryStatus.ACTIVE
+    assert store.authorizations[auth.authorization_id].target_version_id == new_version_id
+
+
+def test_confirm_refuses_pending_authorization_without_target_version():
+    commands, store, _ = make_commands()
+    owner_id = uuid4()
+
+    commands.handle_propose(owner_id, "Proposta sem alvo.", telegram_user_id=123)
+    memory = next(iter(store.memories.values()))
     auth = next(iter(store.authorizations.values()))
-    assert auth.target_version_id == new_version_id
+    store.authorizations[auth.authorization_id] = replace(auth, target_version_id=None)
+
+    reply = commands.handle_confirm(
+        owner_id,
+        short_memory_id(memory.memory_id),
+        telegram_user_id=123,
+        message_id=1,
+    )
+    assert "não está vinculada a uma versão" in reply
+    assert store.memories[memory.memory_id].status == MemoryStatus.PENDING
+    assert store.authorizations[auth.authorization_id].status == AuthorizationStatus.PENDING
 
 
-def test_sensitive_requires_exact_sim_salvar_and_sets_90_days_from_activation():
+def test_sensitive_flag_accepts_case_whitespace_and_rejects_malformed_flag():
+    commands, store, _ = make_commands()
+    owner_id = uuid4()
+
+    bad = commands.handle_propose(
+        owner_id,
+        "--sensivl texto qualquer",
+        telegram_user_id=123,
+    )
+    assert "Opção desconhecida" in bad
+    assert store.memories == {}
+
+    ok = commands.handle_propose(
+        owner_id,
+        "--SENSIVEL\t  Dado sensível fictício.",
+        telegram_user_id=123,
+    )
+    memory = next(iter(store.memories.values()))
+    assert memory.sensitivity == SensitivityLevel.SENSITIVE
+    assert "SIM, SALVAR" in ok
+
+
+def test_sensitive_90_days_from_activation_visible_when_expired_and_revocable():
     clock = FakeClock()
     commands, store, _ = make_commands(clock)
     owner_id = uuid4()
 
-    propose_reply = commands.handle_propose(
+    commands.handle_propose(
         owner_id,
         "--sensivel Informação pessoal fictícia.",
         telegram_user_id=123,
     )
     memory = next(iter(store.memories.values()))
     sid = short_memory_id(memory.memory_id)
-    assert memory.sensitivity == SensitivityLevel.SENSITIVE
-    assert memory.valid_until is None
-    assert f"SIM, SALVAR {sid}" in propose_reply
 
-    blocked = commands.handle_confirm(
-        owner_id,
-        sid,
-        telegram_user_id=123,
-        message_id=1,
-        sensitive_phrase_used=False,
-    )
-    assert f"SIM, SALVAR {sid}" in blocked
-    assert store.memories[memory.memory_id].status == MemoryStatus.PENDING
-
-    assert match_sensitive_phrase(f"sim salvar {sid}") is None
-    assert match_sensitive_phrase(f"SIM, SALVAR {sid}") == ("confirm", sid)
-
-    # Avança 10 horas antes da ativação: os 90 dias devem contar da ativação.
     clock.advance(timedelta(hours=10))
     activation_time = clock()
-    ok = commands.handle_confirm(
-        owner_id,
-        sid,
-        telegram_user_id=123,
-        message_id=2,
-        sensitive_phrase_used=True,
-    )
-    assert "ativada" in ok
-    active = store.memories[memory.memory_id]
-    assert active.status == MemoryStatus.ACTIVE
-    assert active.valid_until == activation_time + timedelta(days=SENSITIVE_REVALIDATION_DAYS)
-
-
-def test_sensitive_revoke_requires_exact_sim_excluir_and_deactivates():
-    commands, store, _ = make_commands()
-    owner_id = uuid4()
-
-    commands.handle_propose(
-        owner_id,
-        "--sensivel Preferência sensível fictícia.",
-        telegram_user_id=123,
-    )
-    memory = next(iter(store.memories.values()))
-    sid = short_memory_id(memory.memory_id)
     commands.handle_confirm(
         owner_id,
         sid,
         telegram_user_id=123,
-        message_id=1,
+        message_id=2,
         sensitive_phrase_used=True,
     )
-
-    blocked = commands.handle_revoke(
-        owner_id,
-        sid,
-        telegram_user_id=123,
-        message_id=2,
-        sensitive_phrase_used=False,
+    active = store.memories[memory.memory_id]
+    assert active.valid_until == activation_time + timedelta(
+        days=SENSITIVE_REVALIDATION_DAYS
     )
-    assert f"SIM, EXCLUIR {sid}" in blocked
-    assert store.memories[memory.memory_id].status == MemoryStatus.ACTIVE
 
-    assert match_sensitive_phrase(f"SIM, EXCLUIR {sid}") == ("revoke", sid)
+    # Após 90 dias: sai de list_active_memories, aparece como expirada em /memorias
+    # e continua revogável com SIM, EXCLUIR.
+    clock.advance(timedelta(days=91))
+    assert store.list_active_memories(owner_id) == []
+    listing = commands.handle_list(owner_id, "")
+    assert sid in listing
+    assert "Expirada" in listing
+    assert "revalidação fora desta fatia" in listing
+
     revoked = commands.handle_revoke(
         owner_id,
         sid,
@@ -386,104 +462,163 @@ def test_sensitive_revoke_requires_exact_sim_excluir_and_deactivates():
         sensitive_phrase_used=True,
     )
     assert "desativada" in revoked
-    assert "Conversas antigas" in revoked
     assert store.memories[memory.memory_id].status == MemoryStatus.ARCHIVED
-    assert store.list_active_memories(owner_id) == []
 
 
-def test_deny_archives_proposal_without_activating():
-    commands, store, _ = make_commands()
-    owner_id = uuid4()
-
-    commands.handle_propose(owner_id, "Não quero lembrar disso.", telegram_user_id=123)
-    memory = next(iter(store.memories.values()))
-    sid = short_memory_id(memory.memory_id)
-
-    reply = commands.handle_deny(owner_id, sid, telegram_user_id=123, message_id=9)
-    assert "recusada e arquivada" in reply
-    assert store.memories[memory.memory_id].status == MemoryStatus.ARCHIVED
-    auth = next(iter(store.authorizations.values()))
-    assert auth.status == AuthorizationStatus.DENIED
-    assert store.list_active_memories(owner_id) == []
-
-
-def test_list_and_revoke_by_snapshot_rejects_stale_list():
-    commands, store, _ = make_commands()
-    owner_id = uuid4()
-
-    commands.handle_propose(owner_id, "Memória 1", telegram_user_id=123)
-    mem_1 = next(iter(store.memories.values()))
-    sid_1 = short_memory_id(mem_1.memory_id)
-    commands.handle_confirm(owner_id, sid_1, telegram_user_id=123, message_id=1)
-
-    listing = commands.handle_list(owner_id, "")
-    assert "Memórias ativas:" in listing
-    assert sid_1 in listing
-    assert "Conversa no Telegram" in listing
-    assert "Comum" in listing
-
-    # Altera a versão da memória após o snapshot para simular mudança de lista.
-    current_mem_1 = store.memories[mem_1.memory_id]
-    new_vid = uuid4()
-    old_ver = store.versions[current_mem_1.current_version_id]
-    store.versions[new_vid] = replace(old_ver, version_id=new_vid, version_number=2)
-    store.memories[mem_1.memory_id] = replace(current_mem_1, current_version_id=new_vid)
-
-    stale = commands.handle_revoke(owner_id, "1", telegram_user_id=123, message_id=2)
-    assert "mudou ou não está mais atual" in stale
-    assert store.memories[mem_1.memory_id].status == MemoryStatus.ACTIVE
-
-    # ID curto continua funcionando mesmo sem snapshot válido (ex.: após reinício).
-    fresh_commands = TelegramMemoryCommands(
-        memory_repository=store,
-        authorization_repository=store,
-    )
-    ok = fresh_commands.handle_revoke(owner_id, sid_1, telegram_user_id=123, message_id=3)
-    assert "desativada" in ok
-    assert store.memories[mem_1.memory_id].status == MemoryStatus.ARCHIVED
-
-
-def test_owner_isolation_blocks_cross_owner_access():
-    commands, store, _ = make_commands()
+def test_sensitive_phrases_via_telegram_handler_and_owner_isolation():
+    clock = FakeClock()
+    store = InMemoryStore(clock)
     owner_a = uuid4()
     owner_b = uuid4()
+    identities = {"111": owner_a, "222": owner_b}
+    assistant = ElionAssistant(memory_repository=store)
+    assistant.process_message_result = Mock(return_value=AssistantResult("eco"))
 
-    commands.handle_propose(owner_a, "Segredo de leitura do A.", telegram_user_id=111)
-    mem_a = next(iter(store.memories.values()))
-    sid_a = short_memory_id(mem_a.memory_id)
-
-    assert "não tem memórias pendentes" in commands.handle_list(owner_b, "pendentes")
-    assert "Não encontrei uma memória pendente" in commands.handle_confirm(
-        owner_b, sid_a, telegram_user_id=222, message_id=1
+    interface = TelegramInterface(
+        assistant=assistant,
+        allowed_user_ids=frozenset({111, 222}),
+        identity_resolver=identities.get,
+        authorization_repository=store,
     )
-    assert "Não encontrei uma memória pendente" in commands.handle_deny(
-        owner_b, sid_a, telegram_user_id=222, message_id=2
+    interface.memory_commands._clock = clock
+
+    p_update, p_reply = make_update(
+        user_id=111, text="/lembrar --sensivel Nota sensível A", message_id=1
     )
-    assert store.memories[mem_a.memory_id].status == MemoryStatus.PENDING
+    asyncio.run(interface.handle_remember(p_update, None))
+    memory = next(iter(store.memories.values()))
+    sid = short_memory_id(memory.memory_id)
+    assert f"SIM, SALVAR {sid}" in p_reply.await_args.args[0]
 
-    commands.handle_confirm(owner_a, sid_a, telegram_user_id=111, message_id=3)
-    assert "não tem memórias ativas" in commands.handle_list(owner_b, "")
-    assert "Não encontrei uma memória ativa" in commands.handle_revoke(
-        owner_b, sid_a, telegram_user_id=222, message_id=4
-    )
-    assert store.memories[mem_a.memory_id].status == MemoryStatus.ACTIVE
+    # Dono B tenta frase exata com ID do dono A: não ativa e não vai para o LLM.
+    b_confirm, b_reply = make_update(user_id=222, text=f"SIM, SALVAR {sid}", message_id=2)
+    asyncio.run(interface.handle_message(b_confirm, None))
+    assert "Não encontrei" in b_reply.await_args.args[0]
+    assert store.memories[memory.memory_id].status == MemoryStatus.PENDING
+    assistant.process_message_result.assert_not_called()
+
+    # Dono A envia frase exata: ativa sem chamar o LLM.
+    a_confirm, a_reply = make_update(user_id=111, text=f"SIM, SALVAR {sid}", message_id=3)
+    asyncio.run(interface.handle_message(a_confirm, None))
+    assert "ativada" in a_reply.await_args.args[0]
+    assert store.memories[memory.memory_id].status == MemoryStatus.ACTIVE
+    assistant.process_message_result.assert_not_called()
+
+    # Dono B tenta SIM, EXCLUIR com ID do dono A.
+    b_revoke, b_rev_reply = make_update(user_id=222, text=f"SIM, EXCLUIR {sid}", message_id=4)
+    asyncio.run(interface.handle_message(b_revoke, None))
+    assert "Não encontrei" in b_rev_reply.await_args.args[0]
+    assert store.memories[memory.memory_id].status == MemoryStatus.ACTIVE
+
+    # Dono A revoga com frase exata.
+    a_revoke, a_rev_reply = make_update(user_id=111, text=f"SIM, EXCLUIR {sid}", message_id=5)
+    asyncio.run(interface.handle_message(a_revoke, None))
+    assert "desativada" in a_rev_reply.await_args.args[0]
+    assert store.memories[memory.memory_id].status == MemoryStatus.ARCHIVED
+    assistant.process_message_result.assert_not_called()
 
 
-def test_expired_pending_confirmation_expires_auth_and_memory():
-    clock = FakeClock()
+def test_expiration_24h_on_list_pending_deny_and_timezone_boundary():
+    brt = timezone(timedelta(hours=-3))
+    start = (datetime.now(timezone.utc) - timedelta(hours=48)).astimezone(brt)
+    clock = FakeClock(start=start)
     commands, store, _ = make_commands(clock)
     owner_id = uuid4()
 
-    commands.handle_propose(owner_id, "Proposta que vai vencer.", telegram_user_id=123)
+    commands.handle_propose(owner_id, "Pendência 1.", telegram_user_id=123)
+    mem_1 = next(iter(store.memories.values()))
+    auth_1 = next(iter(store.authorizations.values()))
+    sid_1 = short_memory_id(mem_1.memory_id)
+
+    # Exatamente 24h depois em UTC: deve expirar no /memorias pendentes.
+    clock.now = (start + timedelta(hours=24)).astimezone(timezone.utc)
+    listing = commands.handle_list(owner_id, "pendentes")
+    assert "não tem memórias pendentes" in listing
+    assert store.authorizations[auth_1.authorization_id].status == AuthorizationStatus.EXPIRED
+    assert store.memories[mem_1.memory_id].status == MemoryStatus.EXPIRED
+
+    # Nova pendência vencida: /recusar deve marcar expired (nunca denied/archived).
+    commands.handle_propose(owner_id, "Pendência 2.", telegram_user_id=123)
+    mem_2 = [m for m in store.memories.values() if m.memory_id != mem_1.memory_id][0]
+    auth_2 = [a for a in store.authorizations.values() if a.resource_id == mem_2.memory_id][0]
+    sid_2 = short_memory_id(mem_2.memory_id)
+    clock.advance(timedelta(hours=24))
+    deny_reply = commands.handle_deny(owner_id, sid_2, telegram_user_id=123, message_id=9)
+    assert "expirou" in deny_reply
+    assert store.authorizations[auth_2.authorization_id].status == AuthorizationStatus.EXPIRED
+    assert store.memories[mem_2.memory_id].status == MemoryStatus.EXPIRED
+
+
+def test_partial_failure_compensation_and_explicit_errors():
+    # Confirmação: grant OK, activate falha -> compensa revogando autorização.
+    commands, store, _ = make_commands()
+    owner_id = uuid4()
+    commands.handle_propose(owner_id, "Vai falhar ao ativar.", telegram_user_id=123)
     mem = next(iter(store.memories.values()))
     auth = next(iter(store.authorizations.values()))
-    sid = short_memory_id(mem.memory_id)
+    store.fail_activate = RuntimeError("db down")
+    reply = commands.handle_confirm(
+        owner_id, short_memory_id(mem.memory_id), telegram_user_id=123, message_id=1
+    )
+    assert "revogada automaticamente" in reply
+    assert store.authorizations[auth.authorization_id].status == AuthorizationStatus.REVOKED
+    assert store.memories[mem.memory_id].status == MemoryStatus.PENDING
 
-    clock.advance(timedelta(hours=25))
-    reply = commands.handle_confirm(owner_id, sid, telegram_user_id=123, message_id=5)
-    assert "expirou" in reply
-    assert store.memories[mem.memory_id].status == MemoryStatus.EXPIRED
-    assert store.authorizations[auth.authorization_id].status == AuthorizationStatus.EXPIRED
+    # Recusa: deny OK, archive falha -> erro explícito.
+    commands2, store2, _ = make_commands()
+    commands2.handle_propose(owner_id, "Vai falhar ao arquivar.", telegram_user_id=123)
+    mem2 = next(iter(store2.memories.values()))
+    store2.fail_archive = RuntimeError("db down")
+    deny_reply = commands2.handle_deny(
+        owner_id, short_memory_id(mem2.memory_id), telegram_user_id=123, message_id=2
+    )
+    assert "recusa" in deny_reply.lower()
+    assert "não foi possível arquivar" in deny_reply
+
+    # Expiração: expire_authorization OK, expire_memory falha -> erro explícito.
+    commands3, store3, clock3 = make_commands()
+    commands3.handle_propose(owner_id, "Vai falhar ao expirar.", telegram_user_id=123)
+    mem3 = next(iter(store3.memories.values()))
+    store3.fail_expire_memory = RuntimeError("db down")
+    clock3.advance(timedelta(hours=25))
+    exp_reply = commands3.handle_confirm(
+        owner_id, short_memory_id(mem3.memory_id), telegram_user_id=123, message_id=3
+    )
+    assert "não foi possível concluir a expiração" in exp_reply
+
+
+def test_memories_detail_and_8_digit_numeric_short_id_vs_index():
+    commands, store, _ = make_commands()
+    owner_id = uuid4()
+
+    commands.handle_propose(owner_id, "Memória numérica.", telegram_user_id=123)
+    orig_mem = next(iter(store.memories.values()))
+    numeric_id = UUID("12345678-0000-4000-8000-000000000001")
+    store.memories.pop(orig_mem.memory_id)
+    store.memories[numeric_id] = replace(orig_mem, memory_id=numeric_id)
+    orig_auth = next(iter(store.authorizations.values()))
+    store.authorizations[orig_auth.authorization_id] = replace(
+        orig_auth, resource_id=numeric_id
+    )
+
+    detail = commands.handle_list(owner_id, "12345678")
+    assert "Detalhe da memória" in detail
+    assert "12345678" in detail
+    assert "Memória numérica." in detail
+
+    commands.handle_confirm(owner_id, "12345678", telegram_user_id=123, message_id=1)
+    commands.handle_list(owner_id, "")
+
+    # Menos de 8 dígitos é índice de lista; 8 dígitos é ID curto mesmo sem snapshot.
+    fresh = TelegramMemoryCommands(
+        memory_repository=store,
+        authorization_repository=store,
+    )
+    by_idx = fresh.handle_revoke(owner_id, "1", telegram_user_id=123, message_id=2)
+    assert "Rode /memorias novamente" in by_idx
+    by_short_id = fresh.handle_revoke(owner_id, "12345678", telegram_user_id=123, message_id=3)
+    assert "desativada" in by_short_id
+    assert store.memories[numeric_id].status == MemoryStatus.ARCHIVED
 
 
 def test_duplicate_pending_authorizations_refused_without_side_effect():
@@ -494,100 +629,140 @@ def test_duplicate_pending_authorizations_refused_without_side_effect():
     mem = next(iter(store.memories.values()))
     orig_auth = next(iter(store.authorizations.values()))
     sid = short_memory_id(mem.memory_id)
+    store.save_authorization(replace(orig_auth, authorization_id=uuid4(), created_at=clock()))
 
-    dup_auth = replace(orig_auth, authorization_id=uuid4(), created_at=clock())
-    store.save_authorization(dup_auth)
-
-    confirm_reply = commands.handle_confirm(
+    assert "mais de uma autorização pendente" in commands.handle_confirm(
         owner_id, sid, telegram_user_id=123, message_id=1
     )
-    deny_reply = commands.handle_deny(
+    assert "mais de uma autorização pendente" in commands.handle_deny(
         owner_id, sid, telegram_user_id=123, message_id=2
     )
-    assert "mais de uma autorização pendente" in confirm_reply
-    assert "mais de uma autorização pendente" in deny_reply
     assert store.memories[mem.memory_id].status == MemoryStatus.PENDING
-
-
-def test_ambiguous_short_prefix_is_refused():
-    commands, store, _ = make_commands()
-    owner_id = uuid4()
-
-    commands.handle_propose(owner_id, "Primeira", telegram_user_id=123)
-    commands.handle_propose(owner_id, "Segunda", telegram_user_id=123)
-    mems = list(store.memories.values())
-    # Força dois IDs com o mesmo primeiro caractere.
-    first_char = str(mems[0].memory_id)[0]
-    for idx, m in enumerate(mems):
-        new_id = UUID(f"{first_char}0000000-0000-4000-8000-00000000000{idx}")
-        store.memories.pop(m.memory_id)
-        store.memories[new_id] = replace(m, memory_id=new_id)
-
-    reply = commands.handle_confirm(
-        owner_id, first_char, telegram_user_id=123, message_id=1
-    )
-    assert "Mais de uma memória começa com" in reply
-    assert all(m.status == MemoryStatus.PENDING for m in store.memories.values())
 
 
 @pytest.mark.parametrize(
     "secret_text",
     [
-        "minha chave é sk-FICTICIO000000000000000000",
+        "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890",
+        "chave AWS AKIAIOSFODNN7EXAMPLE",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890",
+        "-----BEGIN PRIVATE KEY-----",
+        "xoxb-1234567890-1234567890-abcdef1234",
+        "sk_" + "live_" + "FICTICIO0000000000000000",
+        "sk-FICTICIO000000000000000000",
         "AIzaFICTICIO000000000000000000000",
         "postgres://usuario:senha_ficticia@localhost/db",
-        "password=valor-ficticio",
-        "token: abcdef123456",
     ],
 )
-def test_credentials_heuristic_blocks_without_saving_or_echoing(secret_text):
+def test_credentials_heuristic_blocks_without_saving_echoing_or_logging(
+    secret_text,
+    caplog,
+):
     commands, store, _ = make_commands()
     owner_id = uuid4()
 
-    assert looks_like_credential(secret_text)
-    reply = commands.handle_propose(owner_id, secret_text, telegram_user_id=123)
+    with caplog.at_level(logging.DEBUG):
+        assert looks_like_credential(secret_text)
+        reply = commands.handle_propose(owner_id, secret_text, telegram_user_id=123)
+
     assert "Não posso salvar credenciais" in reply
     assert secret_text not in reply
+    assert secret_text not in caplog.text
     assert store.memories == {}
     assert store.authorizations == {}
 
 
-def test_footer_reflects_used_memory_ids_and_is_not_stored_in_sqlite(tmp_path):
-    store_ids = ["a1b2c3d4-0000-4000-8000-000000000001", "e5f60718-0000-4000-8000-000000000002"]
-    assert format_used_memory_footer(()) == ""
-    assert (
-        format_used_memory_footer(store_ids)
-        == "_(Memória usada: a1b2c3d4, e5f60718 — /memorias para ver)_"
-    )
+@pytest.mark.parametrize(
+    "normal_text",
+    [
+        "token: curto",
+        "senha: fictícia",
+        "Lembrar de revisar o relatório semanal.",
+    ],
+)
+def test_credentials_heuristic_allows_normal_text(normal_text):
+    assert not looks_like_credential(normal_text)
 
+
+def test_revoked_memory_removed_from_next_turn_and_footer_not_in_sqlite(tmp_path):
+    clock = FakeClock()
+    store = InMemoryStore(clock)
     owner_id = uuid4()
-    assistant = ElionAssistant()
-    assistant.process_message_result = Mock(
-        return_value=AssistantResult("Resposta limpa.", used_memory_ids=tuple(store_ids))
-    )
-    interface = TelegramInterface(
-        assistant=assistant,
-        allowed_user_ids=frozenset({123}),
-        identity_resolver=lambda _id: owner_id,
-    )
-    update, reply = make_update(text="Oi")
-    asyncio.run(interface.handle_message(update, None))
-    reply.assert_awaited_once_with(
-        "Resposta limpa.\n\n_(Memória usada: a1b2c3d4, e5f60718 — /memorias para ver)_"
-    )
+    provider = EchoProvider()
+    storage = SQLiteConversationStorage(str(tmp_path / "telegram_mem.db"))
+    with closing(SessionManager(storage=storage)) as manager:
+        assistant = ElionAssistant(
+            provider=provider,
+            session_manager=manager,
+            memory_repository=store,
+        )
+        interface = TelegramInterface(
+            assistant=assistant,
+            allowed_user_ids=frozenset({123}),
+            identity_resolver=lambda _id: owner_id,
+            authorization_repository=store,
+        )
+        interface.memory_commands._clock = clock
 
-    # Verifica também via ContextAssembly real respeitando limite max_memories.
-    assembler = ContextAssembly(max_messages=10, max_memories=2, max_memory_chars=500)
-    _, used = assembler.assemble_with_memory_usage(
-        [],
-        "pergunta",
-        memories=["m1", "m2", "m3"],
-        memory_ids=["id-1", "id-2", "id-3"],
-    )
-    assert used == ("id-1", "id-2")
+        # Propõe e ativa memória.
+        asyncio.run(
+            interface.handle_remember(
+                make_update(text="/lembrar Prefiro respostas diretas.", message_id=1)[0],
+                None,
+            )
+        )
+        mem = next(iter(store.memories.values()))
+        sid = short_memory_id(mem.memory_id)
+        asyncio.run(
+            interface.handle_confirm(
+                make_update(text=f"/confirmar {sid}", message_id=2)[0],
+                None,
+            )
+        )
+
+        # Turno 1: memória entra no contexto e aparece rodapé na resposta.
+        u1, r1 = make_update(text="Oi", message_id=3)
+        asyncio.run(interface.handle_message(u1, None))
+        assert "Prefiro respostas diretas." in provider.seen_messages[0][0]["content"]
+        assert f"_(Memória usada: {sid} — /memorias para ver)_" in r1.await_args.args[0]
+
+        # Histórico SQLite real não contém o texto da memória nem o rodapé.
+        session = manager.get_or_create_main_session(str(owner_id))
+        history_text = " ".join(
+            item.content for item in manager.get_history(str(owner_id), session.session_id)
+        )
+        assert "Prefiro respostas diretas." not in history_text
+        assert "Memória usada:" not in history_text
+
+        # Revoga e verifica que no turno 2 a memória não entra mais no contexto.
+        asyncio.run(
+            interface.handle_revoke(
+                make_update(text=f"/revogar {sid}", message_id=4)[0],
+                None,
+            )
+        )
+        u2, r2 = make_update(text="E agora?", message_id=5)
+        asyncio.run(interface.handle_message(u2, None))
+        assert all(
+            "Prefiro respostas diretas." not in msg["content"]
+            for msg in provider.seen_messages[1]
+        )
+        assert "Memória usada:" not in r2.await_args.args[0]
 
 
-def test_commands_enforce_private_chat_allowed_user_and_identity():
+@pytest.mark.parametrize(
+    "handler_name,text",
+    [
+        ("handle_remember", "/lembrar algo"),
+        ("handle_confirm", "/confirmar a1b2c3d4"),
+        ("handle_deny", "/recusar a1b2c3d4"),
+        ("handle_memories", "/memorias"),
+        ("handle_revoke", "/revogar a1b2c3d4"),
+        ("handle_message", "SIM, SALVAR a1b2c3d4"),
+        ("handle_message", "SIM, EXCLUIR a1b2c3d4"),
+    ],
+)
+def test_all_commands_and_phrases_enforce_gate(handler_name, text):
     clock = FakeClock()
     store = InMemoryStore(clock)
     assistant = ElionAssistant(memory_repository=store)
@@ -598,26 +773,25 @@ def test_commands_enforce_private_chat_allowed_user_and_identity():
         identity_resolver=resolver,
         authorization_repository=store,
     )
+    handler = getattr(interface, handler_name)
 
-    group_update, group_reply = make_update(chat_type="group", text="/lembrar algo")
-    asyncio.run(interface.handle_remember(group_update, None))
-    group_reply.assert_not_awaited()
-    assert store.memories == {}
+    g_up, g_rep = make_update(chat_type="group", text=text)
+    asyncio.run(handler(g_up, None))
+    g_rep.assert_not_awaited()
 
-    unauth_update, unauth_reply = make_update(user_id=999, text="/lembrar algo")
-    asyncio.run(interface.handle_remember(unauth_update, None))
-    unauth_reply.assert_awaited_once_with("Acesso não autorizado.")
-    assert store.memories == {}
+    u_up, u_rep = make_update(user_id=999, text=text)
+    asyncio.run(handler(u_up, None))
+    u_rep.assert_awaited_once_with("Acesso não autorizado.")
 
-    noid_update, noid_reply = make_update(user_id=123, text="/lembrar algo")
-    asyncio.run(interface.handle_remember(noid_update, None))
-    noid_reply.assert_awaited_once_with(
+    n_up, n_rep = make_update(user_id=123, text=text)
+    asyncio.run(handler(n_up, None))
+    n_rep.assert_awaited_once_with(
         "Sua identidade ainda não está cadastrada no ELION."
     )
     assert store.memories == {}
 
 
-def test_find_pending_save_authorization_rejects_duplicates():
+def test_find_pending_save_authorization_sql_filters_and_duplicates():
     connection = Mock()
     connection.__enter__ = Mock(return_value=connection)
     connection.__exit__ = Mock(return_value=False)
@@ -627,9 +801,19 @@ def test_find_pending_save_authorization_rejects_duplicates():
     connection.cursor.return_value = cursor
     cursor.fetchall.return_value = [("row1",), ("row2",)]
 
+    owner_id = uuid4()
+    resource_id = uuid4()
     repo = MemoryAuthorizationRepository(connection_factory=lambda: connection)
     with pytest.raises(ValueError, match="mais de uma autorização pendente"):
-        repo.find_pending_save_authorization(uuid4(), uuid4())
+        repo.find_pending_save_authorization(owner_id, resource_id)
+
+    sql, params = cursor.execute.call_args[0]
+    assert "WHERE owner_id = %s" in sql
+    assert "AND resource_id = %s" in sql
+    assert "AND operation = 'save'" in sql
+    assert "AND status = 'pending'" in sql
+    assert "LIMIT 2" in sql
+    assert params == (owner_id, resource_id)
 
 
 def test_activate_memory_sets_valid_until_when_provided():

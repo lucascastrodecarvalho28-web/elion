@@ -471,3 +471,48 @@ class MemoryAuthorizationRepository:
             )
 
         return self._from_row(rows[0])
+
+    def update_pending_target_version(
+        self,
+        authorization_id: UUID,
+        owner_id: UUID,
+        target_version_id: UUID,
+    ) -> MemoryAuthorization:
+        """Atualiza target_version_id somente enquanto a autorização save está pending."""
+        self._validate_ids(authorization_id, owner_id)
+        if not isinstance(target_version_id, UUID):
+            raise TypeError("target_version_id must be a UUID")
+
+        with self.connection_factory() as connection:
+            self._set_user_context(connection, owner_id)
+
+            with connection.cursor() as cursor:
+                authorization = self._load_pending(
+                    cursor, authorization_id, owner_id
+                )
+                if authorization.operation != AuthorizationOperation.SAVE:
+                    raise ValueError(
+                        "Apenas autorizações save podem atualizar target_version_id."
+                    )
+                transitioned = replace(
+                    authorization,
+                    target_version_id=target_version_id,
+                )
+                cursor.execute(
+                    """
+                    UPDATE elion.memory_authorizations
+                    SET target_version_id = %s
+                    WHERE authorization_id = %s
+                      AND owner_id = %s
+                      AND operation = 'save'
+                      AND status = 'pending'
+                    """,
+                    (
+                        target_version_id,
+                        authorization_id,
+                        owner_id,
+                    ),
+                )
+                self._ensure_pending_row_updated(cursor)
+
+        return transitioned

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -21,27 +22,33 @@ from elion.core.memory.proposals import MemoryProposalService
 from elion.core.memory.sources import MemorySource
 
 
+logger = logging.getLogger(__name__)
+
 PENDING_AUTH_TTL = timedelta(hours=24)
 SENSITIVE_REVALIDATION_DAYS = 90
 SHORT_ID_LEN = 8
 MAX_MEMORY_TEXT_LENGTH = 500
 
-_SENSITIVE_FLAG = "--sensivel"
+_SENSITIVE_FLAG_RE = re.compile(r"^--sensivel(?:\s+|$)", re.I)
+_UNKNOWN_FLAG_RE = re.compile(r"^--[A-Za-z0-9]")
 _CONFIRM_SENSITIVE_RE = re.compile(r"^SIM,\s*SALVAR\s+(\S+)\s*$")
 _REVOKE_SENSITIVE_RE = re.compile(r"^SIM,\s*EXCLUIR\s+(\S+)\s*$")
 
 # Heurística conservadora de primeira barreira contra segredos óbvios no /lembrar.
+# Não recusa texto comum como "token: curto" ou "senha: fictícia".
 # A trava principal continua sendo MemoryGovernance + save_memory + CHECK no banco.
 _CREDENTIAL_PATTERNS = (
     re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bsk-[0-9A-Za-z\-_]{16,}\b"),
+    re.compile(r"\bsk_(?:live|test)_[0-9A-Za-z]{16,}\b"),
+    re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}\b"),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{20,}\b"),
+    re.compile(r"\bBearer\s+eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
     re.compile(r"\b(?:postgres|postgresql|mysql|redis)://[^:\s]+:[^@\s]+@", re.I),
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{25,}\b"),
-    re.compile(
-        r"\b(?:password|senha|api[_\- ]?key|secret|token|bearer)\s*[:=]\s*\S+",
-        re.I,
-    ),
 )
 
 _CATEGORY_LABELS = {
@@ -127,8 +134,22 @@ def _format_date(dt: datetime | None) -> str:
     return dt.astimezone(timezone.utc).strftime("%d/%m/%Y")
 
 
-def _format_validity(memory) -> str:
+def _is_expired_active(memory, now: datetime) -> bool:
+    return (
+        memory.status == MemoryStatus.ACTIVE
+        and memory.valid_until is not None
+        and memory.valid_until <= now
+    )
+
+
+def _format_validity(memory, now: datetime | None = None) -> str:
+    ref_now = now or _utc_now()
     if memory.valid_until is not None:
+        if _is_expired_active(memory, ref_now):
+            return (
+                f" · Expirada em {_format_date(memory.valid_until)} "
+                "(revalidação fora desta fatia)"
+            )
         return f" · Validade até {_format_date(memory.valid_until)}"
     if memory.sensitivity == SensitivityLevel.SENSITIVE:
         return f" · Revalidação em {SENSITIVE_REVALIDATION_DAYS} dias após ativar"
@@ -174,6 +195,53 @@ def _format_proposal_block(
         f"**Tipo:** {category} · {nature} · **Sensibilidade:** {sensitivity}\n"
         f"**Validade:** {validity_line}\n"
         f"{action_lines}"
+    )
+
+
+def _format_memory_detail(memory, version, sources, *, now: datetime) -> str:
+    sid = short_memory_id(memory.memory_id)
+    source_label = "Conversa no Telegram"
+    source_desc = "origem não informada"
+    if sources:
+        source_label = _SOURCE_LABELS.get(
+            sources[0].source_type,
+            sources[0].source_type.value,
+        )
+        source_desc = sources[0].description or sources[0].source_reference or source_label
+    date_ref = _format_date(version.created_at or memory.created_at)
+    category = _CATEGORY_LABELS.get(memory.category, memory.category.value)
+    nature = _NATURE_LABELS.get(memory.nature, memory.nature.value)
+    sensitivity = _SENSITIVITY_LABELS.get(memory.sensitivity, memory.sensitivity.value)
+    if memory.status == MemoryStatus.PENDING:
+        status_label = "Pendente"
+        action_line = (
+            f"Para ativar: `SIM, SALVAR {sid}` · Para recusar: `/recusar {sid}`"
+            if memory.sensitivity == SensitivityLevel.SENSITIVE
+            else f"Para ativar: `/confirmar {sid}` · Para recusar: `/recusar {sid}`"
+        )
+    elif _is_expired_active(memory, now):
+        status_label = "Expirada (fora do contexto)"
+        action_line = (
+            f"Para desativar: `SIM, EXCLUIR {sid}`"
+            if memory.sensitivity == SensitivityLevel.SENSITIVE
+            else f"Para desativar: `/revogar {sid}`"
+        )
+    else:
+        status_label = "Ativa"
+        action_line = (
+            f"Para desativar: `SIM, EXCLUIR {sid}`"
+            if memory.sensitivity == SensitivityLevel.SENSITIVE
+            else f"Para desativar: `/revogar {sid}`"
+        )
+
+    validity = _format_validity(memory, now=now)
+    return (
+        f"**Detalhe da memória (`{sid} · v{version.version_number}`)**\n"
+        f'**Conteúdo:** "{version.content}"\n'
+        f"**Status:** {status_label}{validity}\n"
+        f"**Origem:** {source_label} · {source_desc} ({date_ref})\n"
+        f"**Tipo:** {category} · {nature} · **Sensibilidade:** {sensitivity}\n"
+        f"{action_line}"
     )
 
 
@@ -229,10 +297,6 @@ class TelegramMemoryCommands:
         with self._lock:
             self._displayed_versions[(owner_id, memory_id)] = version_id
 
-    def _get_displayed_version(self, owner_id: UUID, memory_id: UUID) -> UUID | None:
-        with self._lock:
-            return self._displayed_versions.get((owner_id, memory_id))
-
     def _clear_displayed_version(self, owner_id: UUID, memory_id: UUID) -> None:
         with self._lock:
             self._displayed_versions.pop((owner_id, memory_id), None)
@@ -252,6 +316,69 @@ class TelegramMemoryCommands:
                 return None
             return snapshot.get(index)
 
+    def _list_with_sources(
+        self,
+        owner_id: UUID,
+        statuses: tuple[MemoryStatus, ...],
+        *,
+        include_expired_active: bool = False,
+    ):
+        try:
+            return self.memory_repository.list_memories_with_sources(
+                owner_id,
+                statuses=statuses,
+                include_expired_active=include_expired_active,
+            )
+        except TypeError:
+            # Compatibilidade com dublês antigos sem include_expired_active.
+            return self.memory_repository.list_memories_with_sources(
+                owner_id,
+                statuses=statuses,
+            )
+
+    def _expire_pair(
+        self,
+        owner_id: UUID,
+        memory,
+        authorization: MemoryAuthorization,
+    ) -> str | None:
+        """Expira autorização e memória com tratamento explícito de falha parcial."""
+        sid = short_memory_id(memory.memory_id)
+        self.authorization_repository.expire_authorization(
+            authorization.authorization_id,
+            owner_id,
+            expires_at=authorization.expires_at,
+        )
+        try:
+            self.memory_repository.expire_memory(
+                memory.memory_id,
+                owner_id,
+                authorization.authorization_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Falha ao expirar memória após expirar autorização (%s).",
+                type(exc).__name__,
+            )
+            return (
+                f"A autorização da proposta '{sid}' expirou, mas não foi "
+                "possível concluir a expiração da memória agora. Tente novamente."
+            )
+        self._clear_displayed_version(owner_id, memory.memory_id)
+        return None
+
+    def _expire_if_due(
+        self,
+        owner_id: UUID,
+        memory,
+        authorization: MemoryAuthorization,
+        now: datetime,
+    ) -> tuple[bool, str | None]:
+        if authorization.expires_at is None or authorization.expires_at > now:
+            return False, None
+        partial_error = self._expire_pair(owner_id, memory, authorization)
+        return True, partial_error
+
     def _resolve_by_status(
         self,
         owner_id: UUID,
@@ -259,12 +386,14 @@ class TelegramMemoryCommands:
         status: MemoryStatus,
         *,
         allow_snapshot: bool = False,
+        include_expired_active: bool = False,
     ):
         ref = reference.strip()
         if not ref:
             return None, "missing"
 
-        if allow_snapshot and ref.isdigit():
+        # Número de lista tem menos de 8 dígitos; 8 caracteres é sempre ID curto.
+        if allow_snapshot and ref.isdigit() and len(ref) < SHORT_ID_LEN:
             index = int(ref)
             snap = self._lookup_snapshot(owner_id, index)
             if snap is None or snap.status != status:
@@ -278,9 +407,10 @@ class TelegramMemoryCommands:
                 return None, "snapshot_changed"
             return loaded, "ok"
 
-        items = self.memory_repository.list_memories_with_sources(
+        items = self._list_with_sources(
             owner_id,
-            statuses=(status,),
+            (status,),
+            include_expired_active=include_expired_active,
         )
         lowered = ref.lower()
         matches = [
@@ -307,9 +437,15 @@ class TelegramMemoryCommands:
 
         text = raw_args.strip()
         sensitivity = SensitivityLevel.COMMON
-        if text == _SENSITIVE_FLAG or text.startswith(f"{_SENSITIVE_FLAG} "):
+        flag_match = _SENSITIVE_FLAG_RE.match(text)
+        if flag_match:
             sensitivity = SensitivityLevel.SENSITIVE
-            text = text[len(_SENSITIVE_FLAG):].strip()
+            text = text[flag_match.end():].strip()
+        elif _UNKNOWN_FLAG_RE.match(text):
+            return (
+                "Opção desconhecida. Use `/lembrar <texto>` ou "
+                "`/lembrar --sensivel <texto>`."
+            )
 
         if not text:
             return (
@@ -360,6 +496,7 @@ class TelegramMemoryCommands:
             owner_id=owner_id,
             resource_id=proposal.memory_id,
             operation=AuthorizationOperation.SAVE,
+            target_version_id=proposal.version_id,
             created_at=now,
             expires_at=now + PENDING_AUTH_TTL,
         )
@@ -377,20 +514,78 @@ class TelegramMemoryCommands:
         return _format_proposal_block(memory, version, (source,), fallback_date=now)
 
     def handle_list(self, owner_id: UUID, raw_args: str) -> str:
-        """Executa /memorias [pendentes]."""
+        """Executa /memorias [pendentes | <id_curto>]."""
         if not self._is_available():
             return self._unavailable_message()
 
-        arg = raw_args.strip().lower()
-        show_pending = arg in {"pendentes", "pendente", "pending"}
+        arg = raw_args.strip()
+        lowered = arg.lower()
+        show_pending = lowered in {"pendentes", "pendente", "pending"}
+        now = self._clock()
+
         if arg and not show_pending:
-            return "Uso: /memorias ou /memorias pendentes."
+            # /memorias <id_curto> exibe o detalhe da memória do próprio dono.
+            items = self._list_with_sources(
+                owner_id,
+                (MemoryStatus.ACTIVE, MemoryStatus.PENDING),
+                include_expired_active=True,
+            )
+            matches = [
+                item
+                for item in items
+                if str(item[0].memory_id).lower().startswith(lowered)
+            ]
+            if not matches:
+                return (
+                    f"Não encontrei uma memória com o identificador '{arg}'. "
+                    "Use /memorias ou /memorias pendentes para conferir."
+                )
+            if len(matches) > 1:
+                return (
+                    f"Mais de uma memória começa com '{arg}'. "
+                    "Informe o identificador completo exibido em /memorias."
+                )
+            memory, version, sources = matches[0]
+            if memory.status == MemoryStatus.PENDING:
+                self._remember_displayed_version(
+                    owner_id,
+                    memory.memory_id,
+                    version.version_id,
+                )
+            return _format_memory_detail(memory, version, sources, now=now)
 
         status = MemoryStatus.PENDING if show_pending else MemoryStatus.ACTIVE
-        items = self.memory_repository.list_memories_with_sources(
+        items = self._list_with_sources(
             owner_id,
-            statuses=(status,),
+            (status,),
+            include_expired_active=not show_pending,
         )
+
+        if show_pending:
+            valid_items = []
+            for item in items:
+                memory = item[0]
+                try:
+                    auth = self.authorization_repository.find_pending_save_authorization(
+                        owner_id,
+                        memory.memory_id,
+                    )
+                except ValueError:
+                    valid_items.append(item)
+                    continue
+                if auth is not None:
+                    expired, partial_err = self._expire_if_due(
+                        owner_id,
+                        memory,
+                        auth,
+                        now,
+                    )
+                    if expired:
+                        if partial_err is not None:
+                            return partial_err
+                        continue
+                valid_items.append(item)
+            items = valid_items
 
         if not items:
             if show_pending:
@@ -421,7 +616,7 @@ class TelegramMemoryCommands:
                 memory.sensitivity,
                 memory.sensitivity.value,
             )
-            validity = _format_validity(memory)
+            validity = _format_validity(memory, now=now)
 
             lines.append(
                 f'{idx}. `{sid}` (v{version.version_number}) — "{version.content}"\n'
@@ -518,18 +713,15 @@ class TelegramMemoryCommands:
             )
 
         now = self._clock()
-        if authorization.expires_at is not None and authorization.expires_at <= now:
-            self.authorization_repository.expire_authorization(
-                authorization.authorization_id,
-                owner_id,
-                expires_at=authorization.expires_at,
-            )
-            self.memory_repository.expire_memory(
-                memory.memory_id,
-                owner_id,
-                authorization.authorization_id,
-            )
-            self._clear_displayed_version(owner_id, memory.memory_id)
+        expired, partial_err = self._expire_if_due(
+            owner_id,
+            memory,
+            authorization,
+            now,
+        )
+        if expired:
+            if partial_err is not None:
+                return partial_err
             return (
                 f"O prazo para confirmar a proposta '{sid}' expirou. "
                 "Ela não foi ativada; se ainda quiser salvar, crie uma nova "
@@ -545,31 +737,19 @@ class TelegramMemoryCommands:
                 f"SIM, SALVAR {sid}"
             )
 
-        displayed_version_id = self._get_displayed_version(owner_id, memory.memory_id)
-        if (
-            displayed_version_id is not None
-            and displayed_version_id != memory.current_version_id
-        ):
-            self._remember_displayed_version(
-                owner_id,
-                memory.memory_id,
-                memory.current_version_id,
-            )
-            block = _format_proposal_block(
-                memory,
-                version,
-                sources,
-                fallback_date=now,
-            )
+        if authorization.target_version_id is None:
             return (
-                "A versão desta proposta mudou desde a última exibição. "
-                "Confira novamente abaixo antes de confirmar:\n\n" + block
+                f"A autorização pendente da proposta '{sid}' não está vinculada "
+                "a uma versão. Nenhuma alteração foi feita; crie uma nova "
+                "proposta com /lembrar."
             )
 
-        if (
-            authorization.target_version_id is not None
-            and authorization.target_version_id != memory.current_version_id
-        ):
+        if authorization.target_version_id != memory.current_version_id:
+            self.authorization_repository.update_pending_target_version(
+                authorization.authorization_id,
+                owner_id,
+                memory.current_version_id,
+            )
             self._remember_displayed_version(
                 owner_id,
                 memory.memory_id,
@@ -591,7 +771,7 @@ class TelegramMemoryCommands:
             authorization.authorization_id,
             owner_id,
             conf_ref,
-            target_version_id=memory.current_version_id,
+            target_version_id=authorization.target_version_id,
         )
 
         valid_until = (
@@ -599,12 +779,38 @@ class TelegramMemoryCommands:
             if memory.sensitivity == SensitivityLevel.SENSITIVE
             else None
         )
-        self.memory_repository.activate_memory(
-            memory.memory_id,
-            owner_id,
-            authorization.authorization_id,
-            valid_until=valid_until,
-        )
+        try:
+            self.memory_repository.activate_memory(
+                memory.memory_id,
+                owner_id,
+                authorization.authorization_id,
+                valid_until=valid_until,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Falha ao ativar memória após grant (%s); tentando compensação.",
+                type(exc).__name__,
+            )
+            try:
+                self.authorization_repository.revoke_authorization(
+                    authorization.authorization_id,
+                    owner_id,
+                )
+            except Exception as comp_exc:
+                logger.warning(
+                    "Falha na compensação da autorização (%s).",
+                    type(comp_exc).__name__,
+                )
+                return (
+                    f"Não foi possível ativar a memória '{sid}' e a autorização "
+                    "permaneceu concedida. Nenhuma ativação silenciosa ocorreu; "
+                    "crie uma nova proposta após revisão."
+                )
+            return (
+                f"Não foi possível ativar a memória '{sid}'. A autorização foi "
+                "revogada automaticamente e a proposta permanece pendente."
+            )
+
         self._clear_displayed_version(owner_id, memory.memory_id)
 
         return (
@@ -666,17 +872,43 @@ class TelegramMemoryCommands:
                 "Use /memorias pendentes para conferir."
             )
 
+        now = self._clock()
+        expired, partial_err = self._expire_if_due(
+            owner_id,
+            memory,
+            authorization,
+            now,
+        )
+        if expired:
+            if partial_err is not None:
+                return partial_err
+            return (
+                f"O prazo para a proposta '{sid}' já expirou. "
+                "Ela foi marcada como expirada (não recusada)."
+            )
+
         conf_ref = self._confirmation_ref(telegram_user_id, message_id)
         self.authorization_repository.deny_authorization(
             authorization.authorization_id,
             owner_id,
             conf_ref,
         )
-        self.memory_repository.archive_memory(
-            memory.memory_id,
-            owner_id,
-            authorization.authorization_id,
-        )
+        try:
+            self.memory_repository.archive_memory(
+                memory.memory_id,
+                owner_id,
+                authorization.authorization_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Falha ao arquivar memória após recusa (%s).",
+                type(exc).__name__,
+            )
+            return (
+                f"A recusa da proposta '{sid}' foi registrada, mas não foi "
+                "possível arquivar a memória agora. Tente novamente."
+            )
+
         self._clear_displayed_version(owner_id, memory.memory_id)
         return (
             f"Proposta `{sid}` recusada e arquivada. "
@@ -705,6 +937,7 @@ class TelegramMemoryCommands:
             ref,
             MemoryStatus.ACTIVE,
             allow_snapshot=True,
+            include_expired_active=True,
         )
         if status in {"snapshot_invalid", "snapshot_changed"}:
             return (

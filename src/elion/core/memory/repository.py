@@ -770,8 +770,9 @@ class MemoryRepository:
             MemoryStatus.ACTIVE,
             MemoryStatus.PENDING,
         ),
+        include_expired_active: bool = False,
     ) -> list[tuple[Memory, MemoryVersion, tuple[MemorySource, ...]]]:
-        """Lista memórias com fontes. A validade filtra apenas as ativas, preservando pendências."""
+        """Lista memórias com fontes. Por padrão filtra validade das ativas, preservando pendências."""
         self._validate_uuid(owner_id, "owner_id")
         if not isinstance(statuses, (tuple, list)) or not statuses:
             raise ValueError("statuses precisa conter ao menos um MemoryStatus.")
@@ -781,11 +782,23 @@ class MemoryRepository:
                 raise TypeError("Cada status precisa ser MemoryStatus.")
             status_values.append(status.value)
 
+        validity_clause = (
+            ""
+            if include_expired_active
+            else """
+                      AND (
+                          m.status <> 'active' OR (
+                              (m.valid_from IS NULL OR m.valid_from <= now())
+                              AND (m.valid_until IS NULL OR m.valid_until > now())
+                          )
+                      )"""
+        )
+
         with self.connection_factory() as connection:
             self._set_user_context(connection, owner_id)
             with connection.cursor() as cursor:
                 cursor.execute(
-                    """
+                    f"""
                     SELECT
                         m.memory_id, m.owner_id, m.category, m.nature,
                         m.sensitivity, m.status, m.current_version_id,
@@ -809,13 +822,7 @@ class MemoryRepository:
                       ON s.source_id = vs.source_id
                      AND s.owner_id = m.owner_id
                     WHERE m.owner_id = %s
-                      AND m.status = ANY(%s)
-                      AND (
-                          m.status <> 'active' OR (
-                              (m.valid_from IS NULL OR m.valid_from <= now())
-                              AND (m.valid_until IS NULL OR m.valid_until > now())
-                          )
-                      )
+                      AND m.status = ANY(%s){validity_clause}
                       AND m.sensitivity <> 'credentials'
                     ORDER BY m.updated_at DESC, m.memory_id, s.source_id
                     """,
