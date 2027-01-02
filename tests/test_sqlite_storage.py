@@ -1,4 +1,6 @@
+import os
 import sqlite3
+import stat
 from contextlib import closing
 
 import pytest
@@ -131,3 +133,46 @@ def test_falha_no_segundo_insert_desfaz_turno_e_libera_sessao(tmp_path):
             ("user", "Aceita"),
             ("assistant", accepted),
         ]
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX permissions not honored on Windows",
+)
+def test_database_file_is_created_with_owner_only_permissions(tmp_path):
+    database = tmp_path / "elion.db"
+
+    storage = SQLiteConversationStorage(str(database))
+    storage.close()
+
+    assert stat.S_IMODE(os.stat(database).st_mode) == 0o600
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX permissions not honored on Windows",
+)
+def test_existing_database_file_permission_is_tightened(tmp_path):
+    database = tmp_path / "elion.db"
+
+    storage = SQLiteConversationStorage(str(database))
+    manager = SessionManager(storage=storage)
+    session = manager.get_or_create_main_session("lucas")
+    manager.add_message(
+        "lucas",
+        session.session_id,
+        ConversationMessage(role="user", content="Olá, ELION!"),
+    )
+    storage.close()
+
+    os.chmod(database, 0o644)
+
+    tightened = SQLiteConversationStorage(str(database))
+    reopened_manager = SessionManager(storage=tightened)
+    recovered = reopened_manager.get_or_create_main_session("lucas")
+
+    assert recovered.session_id == session.session_id
+    assert recovered.messages[0].content == "Olá, ELION!"
+    assert stat.S_IMODE(os.stat(database).st_mode) == 0o600
+
+    tightened.close()

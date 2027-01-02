@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +11,22 @@ from elion.core.conversation.models import (
 from elion.core.conversation.storage import ConversationStorage
 
 
+def _ensure_private_database_file(path: Path) -> None:
+    if os.name == "nt":
+        return
+
+    flags = os.O_CREAT | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+
+    descriptor = os.open(path, flags, 0o600)
+
+    try:
+        os.fchmod(descriptor, 0o600)
+    finally:
+        os.close(descriptor)
+
+
 class SQLiteConversationStorage(ConversationStorage):
     """Armazena sessões e mensagens persistentemente em SQLite."""
 
@@ -17,11 +34,13 @@ class SQLiteConversationStorage(ConversationStorage):
         self.database_path = str(database_path)
         self._lock = RLock()
 
-        if self.database_path != ":memory:":
-            Path(self.database_path).parent.mkdir(
+        if self.database_path not in {":memory:", ""}:
+            database_file = Path(self.database_path)
+            database_file.parent.mkdir(
                 parents=True,
                 exist_ok=True,
             )
+            _ensure_private_database_file(database_file)
 
         self._connection = sqlite3.connect(
             self.database_path,
