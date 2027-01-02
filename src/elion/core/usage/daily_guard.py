@@ -80,14 +80,13 @@ def _write_state(path: Path, payload: dict) -> None:
             json.dump(payload, handle, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
+        os.replace(temp_path, path)
     except Exception:
         try:
             temp_path.unlink()
         except OSError:
             pass
         raise
-
-    os.replace(temp_path, path)
 
 
 def _load_state(path: Path) -> dict | None:
@@ -232,18 +231,17 @@ class DailyUsageGuard:
         )
 
         with self._lock:
-            self._refresh_locked()
+            if self._current_date() == self._date:
+                added = False
+                if valid_input is not None:
+                    self._tokens += valid_input
+                    added = True
+                if valid_output is not None:
+                    self._tokens += valid_output
+                    added = True
 
-            added = False
-            if valid_input is not None:
-                self._tokens += valid_input
-                added = True
-            if valid_output is not None:
-                self._tokens += valid_output
-                added = True
-
-            if added:
-                self._persist_locked()
+                if added:
+                    self._persist_locked()
 
         self._emit_log(
             provider=provider,
@@ -285,6 +283,9 @@ class DailyUsageGuard:
         estimated_cost,
         error,
     ) -> None:
+        estimated_cost_text = (
+            "null" if estimated_cost is None else estimated_cost
+        )
         logger.info(
             "provider=%s model=%s input_tokens=%s output_tokens=%s "
             "estimated_cost=%s error=%s",
@@ -292,7 +293,7 @@ class DailyUsageGuard:
             model,
             input_tokens,
             output_tokens,
-            estimated_cost,
+            estimated_cost_text,
             error,
         )
 

@@ -256,7 +256,7 @@ class ElionAssistant:
                             should_save = False
                             guard_error = reason
                             response = self._guard_fallback_response(
-                                conversation,
+                                message,
                                 self.daily_guard.limit_message(reason),
                             )
                             used_memory_ids = ()
@@ -289,7 +289,7 @@ class ElionAssistant:
                             if error_provider_id is not None:
                                 execution_provider_id = error_provider_id
                             response = self._guard_fallback_response(
-                                conversation,
+                                message,
                                 f"{self._provider_error_response(error)} "
                                 "Respondendo em modo simulado até a IA real voltar.",
                             )
@@ -399,8 +399,8 @@ class ElionAssistant:
             used_memory_ids,
         )
 
-    def _guard_fallback_response(self, conversation, notice: str) -> str:
-        simulated = self.fallback_provider.generate_conversation(conversation)
+    def _guard_fallback_response(self, message: str, notice: str) -> str:
+        simulated = self.fallback_provider.generate_response(message)
         return f"{notice}\n\n{simulated}"
 
     def _call_provider_with_timeout(self, call):
