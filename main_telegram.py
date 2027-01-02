@@ -4,6 +4,7 @@ import sys
 
 from elion.core.providers.factory import list_providers
 from elion.core.security.logging import install_secret_redaction
+from elion.core.usage.daily_guard import create_daily_guard_from_env
 from elion.interfaces.telegram import (
     create_telegram_application,
     parse_allowed_user_ids,
@@ -46,10 +47,24 @@ def iniciar_elion_telegram() -> None:
             f"Opções disponíveis: {', '.join(available_providers)}."
         )
 
+    if provider_name == "deepseek" and not os.getenv("DEEPSEEK_MODEL", "").strip():
+        raise ValueError(
+            "Configure DEEPSEEK_MODEL (por exemplo, deepseek-flash) "
+            "antes de usar o provedor deepseek no Telegram."
+        )
+
+    daily_guard = None
+    if provider_name != "mock":
+        daily_guard = create_daily_guard_from_env()
+
     def log_storage_closed() -> None:
         logger.info("Armazenamento do ELION encerrado.")
 
-    with shared_runtime(provider_name, on_storage_closed=log_storage_closed) as assistant:
+    with shared_runtime(
+        provider_name,
+        on_storage_closed=log_storage_closed,
+        daily_guard=daily_guard,
+    ) as assistant:
         application = create_telegram_application(
             assistant=assistant,
             token=token,
@@ -58,6 +73,16 @@ def iniciar_elion_telegram() -> None:
 
         logger.info("ELION iniciando com Telegram.")
         logger.info("Provedor selecionado: %s", provider_name)
+        model_name = getattr(assistant.provider, "model_name", None)
+        if isinstance(model_name, str):
+            logger.info("Modelo em uso: %s", model_name)
+        if daily_guard is not None:
+            logger.info(
+                "Teto diário de IA: %s chamadas, %s tokens; estado: %s",
+                daily_guard.max_calls,
+                daily_guard.max_tokens,
+                daily_guard.state_path,
+            )
         logger.info("Memória persistente: SQLite.")
 
         application.run_polling()

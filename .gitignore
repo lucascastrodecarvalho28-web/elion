@@ -231,3 +231,6 @@ data/*.db-shm
 data/*.db-wal
 data/*.sqlite3-shm
 data/*.sqlite3-wal
+
+# ELION daily AI usage state
+data/elion_usage_daily.json*

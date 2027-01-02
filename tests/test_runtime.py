@@ -1,8 +1,10 @@
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from elion import runtime
+from elion.core.usage.models import TokenUsage
 from elion.interfaces.telegram import TelegramInterface
 
 
@@ -87,3 +89,30 @@ def test_falha_secundaria_de_fechamento_preserva_erro_inicial(caplog):
     assert "Falha secundária" in caplog.text
     assert "OSError" in caplog.text
     assert "detalhe-privado" not in caplog.text
+
+
+def test_runtime_repassa_guarda_diaria_opcional():
+    guard = object()
+
+    with runtime.shared_runtime("mock", daily_guard=guard) as assistant:
+        assert assistant.daily_guard is guard
+        assert assistant.pricing_registry is None
+
+
+def test_runtime_registra_preco_opcional_para_provedor_real(monkeypatch):
+    monkeypatch.setenv("ELION_AI_INPUT_PRICE_PER_MILLION", "1.0")
+    monkeypatch.setenv("ELION_AI_OUTPUT_PRICE_PER_MILLION", "2.0")
+    provider = SimpleNamespace(
+        provider_id="deepseek:deepseek-flash",
+        provider_name="deepseek",
+        model_name="deepseek-flash",
+    )
+
+    with patch.object(runtime, "create_provider", return_value=provider):
+        with runtime.shared_runtime("deepseek") as assistant:
+            assert assistant.pricing_registry is not None
+            cost = assistant.pricing_registry.calculate(
+                "deepseek:deepseek-flash",
+                TokenUsage(1_000_000, 500_000),
+            )
+            assert cost == pytest.approx(2.0)
