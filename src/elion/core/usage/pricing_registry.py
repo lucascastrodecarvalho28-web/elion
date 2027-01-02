@@ -1,5 +1,10 @@
+import os
+
 from elion.core.usage.cost_calculator import calculate_cost
 from elion.core.usage.models import ProviderPricing, TokenUsage
+
+INPUT_PRICE_ENV = "ELION_AI_INPUT_PRICE_PER_MILLION"
+OUTPUT_PRICE_ENV = "ELION_AI_OUTPUT_PRICE_PER_MILLION"
 
 
 class PricingRegistry:
@@ -39,3 +44,40 @@ class PricingRegistry:
             return None
 
         return calculate_cost(usage, pricing)
+
+
+def create_env_pricing_registry(provider_id: str) -> PricingRegistry | None:
+    """Registra o preço opcional do provedor real lido do ambiente."""
+    input_raw = os.getenv(INPUT_PRICE_ENV)
+    output_raw = os.getenv(OUTPUT_PRICE_ENV)
+    input_set = input_raw is not None and bool(input_raw.strip())
+    output_set = output_raw is not None and bool(output_raw.strip())
+
+    if not input_set and not output_set:
+        return None
+
+    if input_set != output_set:
+        raise ValueError(
+            f"Configure {INPUT_PRICE_ENV} e {OUTPUT_PRICE_ENV} juntas."
+        )
+
+    try:
+        pricing = ProviderPricing(
+            float(input_raw.strip()),
+            float(output_raw.strip()),
+        )
+    except ValueError:
+        raise ValueError(
+            f"{INPUT_PRICE_ENV} e {OUTPUT_PRICE_ENV} precisam ser números."
+        ) from None
+
+    try:
+        calculate_cost(TokenUsage(1, 1), pricing)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{INPUT_PRICE_ENV} e {OUTPUT_PRICE_ENV} precisam ser finitos e não negativos."
+        ) from None
+
+    registry = PricingRegistry()
+    registry.register(provider_id, pricing)
+    return registry

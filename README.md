@@ -48,8 +48,13 @@ Apenas os **nomes** das variáveis realmente lidas pelo código (nenhum valor re
 | Provedor Gemini | `GEMINI_API_KEY` | Chave de API exigida quando `GeminiAIProvider` é instanciado. |
 | Provedor Gemini | `GEMINI_MODEL` | Modelo opcional (padrão no código: `gemini-3.5-flash`). |
 | Provedor DeepSeek | `DEEPSEEK_API_KEY` | Chave de API exigida quando `DeepSeekAIProvider` é instanciado. |
-| Provedor DeepSeek | `DEEPSEEK_MODEL` | Modelo opcional (padrão no código: `deepseek-v4-pro`). |
+| Provedor DeepSeek | `DEEPSEEK_MODEL` | Modelo opcional no provider isolado (padrão no código: `deepseek-v4-pro`); obrigatório em `main_telegram.py` quando `ELION_PROVIDER=deepseek` (por exemplo, `deepseek-flash`). |
 | Timeout de provedor | `ELION_PROVIDER_TIMEOUT_SECONDS` | Prazo máximo em segundos por chamada ao provedor (padrão: `30.0`). |
+| Teto diário de IA | `ELION_DAILY_CALL_LIMIT` | Teto diário de chamadas aos provedores reais no Telegram (padrão: `50`; `mock` não consome). |
+| Teto diário de IA | `ELION_DAILY_TOKEN_LIMIT` | Teto diário de tokens de entrada e saída reportados pelos provedores reais no Telegram (padrão: `100000`). |
+| Teto diário de IA | `ELION_USAGE_STATE_PATH` | Arquivo de estado do contador diário (padrão: `data/elion_usage_daily.json`, permissão `0600`). |
+| Custo estimado de IA | `ELION_AI_INPUT_PRICE_PER_MILLION` | Preço opcional de entrada por milhão de tokens para o log de uso; usar junto com a variável de saída. Sem preços, o custo fica `null`. |
+| Custo estimado de IA | `ELION_AI_OUTPUT_PRICE_PER_MILLION` | Preço opcional de saída por milhão de tokens para o log de uso; usar junto com a variável de entrada. |
 | Conversas (SQLite) | `ELION_DATABASE_PATH` | Caminho do banco SQLite de conversas (padrão: `data/elion_memory.db`; aceita `:memory:`). |
 | Memória Global (PostgreSQL) | `ELION_MEMORY_DATABASE_URL` | Quando definida, ativa a consulta de memórias ativas via `MemoryRepository` no `shared_runtime`. |
 | Identidade (PostgreSQL) | `ELION_BACKEND_DATABASE_URL` | URL de conexão restrita usada por `create_postgres_connection()` para o `IdentityResolver`. |
@@ -87,7 +92,7 @@ Não há comando pronto na raiz para subir a ponte HTTP com provedor real nem pa
 
 - **Ponte HTTP (`main_server.py`, inclusive `--joint`):** fixa em `mock` por decisão de segurança, ouvindo apenas em `127.0.0.1:8000`.
 - **CLI (`main.py`):** fixa em `mock`, sem persistência em SQLite.
-- **Telegram (`main_telegram.py`):** permite escolher `mock`, `deepseek` ou `gemini` via `ELION_PROVIDER`; os provedores reais exigem a respectiva `*_API_KEY`.
+- **Telegram (`main_telegram.py`):** permite escolher `mock`, `deepseek` ou `gemini` via `ELION_PROVIDER`; os provedores reais exigem a respectiva `*_API_KEY`, e `deepseek` exige `DEEPSEEK_MODEL` explícito. Em provedor real, o teto diário configurável cai para respostas simuladas com aviso claro ao bater o teto ou em erro do provedor, sem gravar o turno simulado no histórico.
 - **Sem nenhuma credencial externa:** você consegue rodar a CLI `mock`, a ponte HTTP `mock` (com um UUID local em `ELION_PAIRING_OWNER_ID` para pareamento e chat) e a suíte unitária Python (com os testes que dependem de banco ignorados).
 - **Com credenciais reais:** `main_telegram.py` conecta ao Telegram e ao provedor escolhido; definir `ELION_MEMORY_DATABASE_URL` liga a consulta de memórias ativas em PostgreSQL no `shared_runtime`.
 
