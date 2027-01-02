@@ -1,7 +1,9 @@
 # Estado Atual do ELION
 
-**Versão:** 0.14
-**Atualização em 01/01/2027**
+**Versão:** 0.15
+**Atualização em 02/01/2027**
+
+**Atualização de 02/01/2027 (PR #82 e PR #83 — permissão do SQLite e teto diário de IA real no Telegram).** Na noite de 01/01/2027, o **PR #82** (merge `b1eba37`) aplicou permissão `0o600` no arquivo SQLite de conversas e registrou o piloto do DeepSeek como executor pelo Command Code com auditoria do Neon; a suíte naquele momento ficou em **1.298 aprovados, 36 ignorados e 0 falhas**. Em 02/01/2027, o **PR #83** (commits `9e74cc0` e `c011f77`, merge `45af2fd`) entregou o teto diário de IA real no Telegram para qualquer provedor real (`deepseek`, `gemini`): padrão de **50 chamadas e 100.000 tokens**, configurável por ambiente; contador JSON local `0600` que sobrevive a reinício; fallback mock com aviso claro recebendo **só a mensagem atual** do usuário (sem histórico, sem memórias e sem rodapé); log `elion.usage` apenas com provedor, modelo, tokens, custo estimado e erro; custo `null` sem preços configurados por ambiente; e `DEEPSEEK_MODEL` explícito obrigatório no Telegram com `deepseek`, sem mudar o padrão `deepseek-v4-pro` do provider isolado. A auditoria do Neon reprovou a primeira versão do PR #83 por vazamento de contexto ao fallback; as correções foram aplicadas e a reauditoria aprovou. Suíte na `main` após o merge: **1.364 aprovados, 36 ignorados e 0 falhas**; a branch `feat/telegram-daily-usage-guard` foi apagada local e remotamente. **Nenhum serviço real foi chamado: a conversa com IA real NÃO está validada.** A trava de código está pronta; faltam a ligação operacional, com decisão separada do Lucas, sobre saldo/chave do DeepSeek e casa contínua do bot. Demais pendências: prova visível de memória, criptografar o backup, limpeza de roles/identidade/memória de teste, RLS operacional da A1, validação em aparelho físico e bloco C de voz.
 
 **Atualização de 01/01/2027 (Supabase remoto 9/9 migrations aplicadas).** Por ordem do Lucas, as migrations **#8** (`20261229120000_enforce_memory_invariants`) e **#9** (`20261230120000_bind_memory_authorization_version`) foram **aplicadas no Supabase remoto**, após checklist somente leitura e backup `pg_dump` novo (`424K`, `703` entradas TOC). Verificação pós-aplicação confirmou: **9 migrations registradas**, colunas `target_version_id` e `revocation_confirmation_reference` presentes, triggers `trg_memories_enforce_invariants` e `protect_granted_memory_version` ativos, contagens iguais às de antes (**1 memória, 1 versão, 0 autorizações, 2 usuários**), **RLS forçado nas 7 tabelas** e `pgvector` ausente. Permanecem pendentes: baixar/criptografar o backup, limpeza de roles/identidade/memória de teste, IA real com aprovação separada, prova visível de memória em uso real, validação em aparelho físico e bloco C de voz.
 
@@ -29,7 +31,7 @@ A memória conversacional utiliza persistência SQLite. A Global Memory possui m
 
 A A2 implementa autorização e captura governada de memórias: memórias criadas pelo fluxo da aplicação nascem PENDING; os serviços e repositórios da aplicação não persistem memórias com sensibilidade credentials; a proposta só ocorre por chamada explícita e a ativação exige autorização GRANTED do mesmo dono. Essas são garantias dos caminhos da aplicação, não constraint universal do PostgreSQL; SQL administrativo direto continua fora dessa barreira. A integração da A2 contra PostgreSQL real foi validada em laboratório local pelo PR #22 e, em 19/12/2026, contra o Supabase remoto com 13 testes reais aprovados, limpeza e zero resíduo; o canal real do Telegram foi validado em 19/12/2026 com provedor mock, sem conversa com IA real.
 
-O canal real do Telegram foi validado em 19/12/2026 com provedor `mock`, incluindo identidade real no Supabase remoto e fallback de memória; a conversa com IA real pelo Telegram ainda não foi validada. A prova visível da memória na resposta depende de provedor real, decisão separada.
+O canal real do Telegram foi validado em 19/12/2026 com provedor `mock`, incluindo identidade real no Supabase remoto e fallback de memória; a conversa com IA real pelo Telegram ainda não foi validada. Desde o PR #83 (merge `45af2fd`, 02/01/2027), a trava de código para IA real no Telegram está pronta (teto diário, fallback mock sem contexto, log de uso e `DEEPSEEK_MODEL` explícito), mas falta a ligação operacional — saldo/chave do DeepSeek e casa contínua do bot — e nenhum serviço real foi chamado. A prova visível da memória na resposta continua pendente e depende de decisão separada do Lucas.
 
 ## 2. Funcionalidades implementadas
 
@@ -49,7 +51,7 @@ O canal real do Telegram foi validado em 19/12/2026 com provedor `mock`, incluin
 - Provider Factory.
 - Histórico de conversas nos provedores.
 
-As APIs reais ainda dependem de configuração e validação externa.
+As APIs reais ainda dependem de configuração, ligação operacional e validação externa; a trava de código do Telegram para IA real com teto diário e fallback mock está pronta desde o PR #83, mas nenhum serviço real foi chamado.
 
 ### 2.3 Memória
 
@@ -60,6 +62,7 @@ As APIs reais ainda dependem de configuração e validação externa.
 - SQLiteConversationStorage.
 - Isolamento de sessões por usuário.
 - Persistência e exclusão de conversas.
+- Arquivo SQLite de conversas criado com permissão `0o600` (PR #82, merge `b1eba37`, noite de 01/01/2027).
 
 **Global Memory:**
 - Modelos de memória, versões e fontes.
@@ -190,15 +193,27 @@ As APIs reais ainda dependem de configuração e validação externa.
 - Comandos implementados em `src/elion/interfaces/telegram_memory.py` e ligados ao `TelegramInterface`: `/lembrar` (com `--sensivel`), `/confirmar`, `/recusar`, `/memorias`, `/revogar`, frases literais `SIM, SALVAR` / `SIM, EXCLUIR` e rodapé discreto com os IDs curtos das memórias efetivamente usadas na resposta.
 - Esses comandos foram validados por testes unitários, auditoria independente em 3 rodadas e integração PostgreSQL real (PR #79). A conversa com **IA real** pelo Telegram e a prova visível de memória em uso real **não** foram validadas por mock e continuam pendentes.
 
+**Teto diário e fallback mock para IA real no Telegram (PR #83, merge `45af2fd`, 02/01/2027):**
+- Para qualquer provedor real (`deepseek`, `gemini`; `mock` não consome teto): teto diário padrão de 50 chamadas e 100.000 tokens, configurável por `ELION_DAILY_CALL_LIMIT` e `ELION_DAILY_TOKEN_LIMIT`.
+- Contador diário em JSON local `0600` (`ELION_USAGE_STATE_PATH`, padrão `data/elion_usage_daily.json`) que sobrevive a reinício.
+- Ao bater o teto ou em erro do provedor, responde com aviso claro e fallback mock recebendo apenas a mensagem atual do usuário (sem histórico, sem memórias e sem rodapé), sem gravar o turno simulado no histórico.
+- Log `elion.usage` sem conteúdo da conversa: apenas provedor, modelo, tokens, custo estimado e erro; sem preços configurados por `ELION_AI_INPUT_PRICE_PER_MILLION` e `ELION_AI_OUTPUT_PRICE_PER_MILLION`, o custo fica `null`.
+- No Telegram com `ELION_PROVIDER=deepseek`, `DEEPSEEK_MODEL` explícito é obrigatório (o bot não inicia sem); o padrão `deepseek-v4-pro` do `DeepSeekAIProvider` isolado não mudou.
+- Auditoria do Neon reprovou a primeira versão por vazamento de contexto ao fallback; após as correções, a reauditoria aprovou. Nenhum serviço real foi chamado; a conversa com IA real pelo Telegram NÃO está validada.
+
 ### 2.5 Inicialização
 - main_telegram.py.
 - Seleção por ELION_PROVIDER.
 - Configuração de token e usuários autorizados.
 - Inicialização explícita do SQLite.
 - Criação condicional do `MemoryRepository` somente quando `ELION_MEMORY_DATABASE_URL` está presente e contém conteúdo não vazio após a remoção de espaços (`strip()`); variável ausente, vazia ou só com espaços resulta em assistente sem repositório de memória.
+- Validação explícita de `DEEPSEEK_MODEL` quando `ELION_PROVIDER=deepseek`.
+- Criação da guarda diária de uso (`DailyUsageGuard`) para provedores reais (`deepseek`, `gemini`), com contador em `ELION_USAGE_STATE_PATH` e limites por ambiente; `mock` não cria guarda.
 - Fechamento do armazenamento no encerramento.
 
 ### 2.6 Testes
+- **Suíte completa na main após o PR #83 (merge `45af2fd`, em 02/01/2027):** **1.364 aprovados, 36 ignorados e 0 falhas**. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+- **Suíte completa após o PR #82 (merge `b1eba37`, noite de 01/01/2027):** **1.298 aprovados, 36 ignorados e 0 falhas**.
 - **Integração PostgreSQL real da Fatia 2 (PR #79, `8fa61d0`, em 01/01/2027):** `tests/test_telegram_memory_pg_integration.py` validado contra PostgreSQL 17 descartável no codespace, com **26/26 aprovados** somando com `tests/test_memory_a2_integration.py`, incluindo verificação direta de RLS como `elion_backend` sem filtro de `owner_id`. Nesse teste, as migrations #8 e #9 rodaram apenas no laboratório descartável; a aplicação delas no Supabase remoto ocorreu depois, ainda em 01/01/2027 (seção 2.3).
 - **Suíte completa após a Fatia 2 no Telegram (PR #78, `b322f41`, em 01/01/2027):** executada no codespace com **1.296 aprovados, 35 ignorados e 0 falhas**. Teste ignorado nunca conta como aprovado e não representa validação operacional.
 - **Integração real A2 após correção de setup (PR #77, `127e88d`, em 01/01/2027):** ensaio local em PostgreSQL 17 descartável com **9/9 migrations** aplicadas do zero e `tests/test_memory_a2_integration.py` com **17/17 aprovados** (0 falhas).
@@ -363,6 +378,7 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - src/elion/interfaces/telegram.py
 - src/elion/interfaces/telegram_memory.py
 - src/elion/core/context/assembly.py
+- src/elion/core/usage/daily_guard.py
 - src/elion/core/memory/
 - src/elion/core/memory/identity_resolver.py
 - src/elion/core/memory/proposals.py
@@ -381,6 +397,7 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - tests/test_telegram_memory_commands.py
 - tests/test_telegram_memory_pg_integration.py
 - tests/test_telegram_startup.py
+- tests/test_daily_usage_guard.py
 - tests/test_telegram_memory_integration.py
 - tests/test_memory_a2_integration.py
 - tests/test_context_assembly.py
@@ -417,18 +434,23 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 - ELION_STORAGE_BACKEND.
 - ELION_DATABASE_PATH.
 - ELION_MEMORY_DATABASE_URL (opcional; sem ela, o assistente roda sem repositório de memória).
+- DEEPSEEK_MODEL (obrigatório em `main_telegram.py` quando `ELION_PROVIDER=deepseek`, por exemplo `deepseek-flash`; o padrão do `DeepSeekAIProvider` isolado continua `deepseek-v4-pro`).
+- ELION_DAILY_CALL_LIMIT (teto diário de chamadas aos provedores reais no Telegram, padrão `50`).
+- ELION_DAILY_TOKEN_LIMIT (teto diário de tokens de entrada e saída, padrão `100000`).
+- ELION_USAGE_STATE_PATH (arquivo JSON `0600` do contador diário, padrão `data/elion_usage_daily.json`).
+- ELION_AI_INPUT_PRICE_PER_MILLION e ELION_AI_OUTPUT_PRICE_PER_MILLION (opcionais, ambos juntos; sem eles o custo estimado no log fica `null`).
 
 ## 6. Limitações atuais
 - **Supabase remoto em 01/01/2027:** **9/9 migrations aplicadas** (8ª `20261229120000_enforce_memory_invariants` e 9ª `20261230120000_bind_memory_authorization_version` aplicadas após checklist somente leitura e backup `pg_dump` novo de `424K` / `703` entradas TOC). Verificação pós-aplicação confirmou colunas `target_version_id` e `revocation_confirmation_reference`, triggers `trg_memories_enforce_invariants` e `protect_granted_memory_version` ativos, contagens inalteradas (**1 memória, 1 versão, 0 autorizações, 2 usuários**), RLS forçado nas 7 tabelas e `pgvector` ausente.
 - **Backup e limpeza pendentes:** baixar/criptografar o backup novo e decidir a limpeza de roles/identidade/memória de teste seguem pendentes.
 - **Fatia 2 (Telegram):** o fluxo de revalidação de memórias `sensitive` após 90 dias ficou fora da Fatia 2 (após vencer, a memória sai de `list_active_memories`, continua visível em `/memorias` como expirada e revogável). A heurística de `credentials` no `/lembrar` é apenas primeira barreira; a trava do motor segue como garantia principal.
 - Canal real do Telegram validado em 19/12/2026 com provedor mock; a validação não cobre IA real nem prova visível de memória na resposta.
-- IA real pelo Telegram ainda não validada.
+- **IA real no Telegram (PR #83, 02/01/2027):** a trava de código está pronta (teto diário para provedores reais, fallback mock recebendo só a mensagem atual, log `elion.usage` e `DEEPSEEK_MODEL` explícito no `deepseek`), mas a conversa com IA real **não** está validada: nenhum serviço real foi chamado; faltam a ligação operacional com saldo/chave do DeepSeek e casa contínua do bot, decisão separada do Lucas.
 - O isolamento de turnos da D2 vale dentro de um processo com um `SessionManager` compartilhado. O despacho de atualizações do Telegram permanece sequencial.
 - Global Memory ainda em desenvolvimento.
 - A validação operacional de RLS da consulta de memórias ativas da A1 continua pendente; os testes de integração correspondentes foram ignorados sem as URLs de laboratório.
 - A integração da A2 contra PostgreSQL real foi validada em laboratório local pelo PR #22 e contra o Supabase remoto em 19/12/2026, com 13 testes reais aprovados e zero resíduo.
-- Conversa com IA real pelo Telegram continua não validada; a prova visível da memória na resposta depende de provedor real, decisão separada.
+- Conversa com IA real pelo Telegram continua não validada; a trava de código do PR #83 está pronta, e o que falta é a ligação operacional (saldo/chave do DeepSeek e casa contínua do bot), com decisão separada do Lucas. A prova visível da memória na resposta depende de provedor real.
 - Sem `ELION_MEMORY_DATABASE_URL`, o assistente roda sem repositório de memória.
 - O `MemoryRepository` utiliza a conexão operacional dedicada por `ELION_MEMORY_DATABASE_URL`, com o login `elion_memory_login` e contexto de proprietário configurado por transação.
 - Os testes de integração separam operações administrativas de preparação e limpeza, realizadas por `ELION_OPERATIONAL_TEST_ADMIN_URL`, das operações executadas pelo repositório.
@@ -466,7 +488,11 @@ Sol auditou as etapas integradas à `main` e o plano da A.3.
 
 ## 7. Qualidade e validação
 
-**Última execução completa (01/01/2027, pós-PR #78).** A suíte completa no codespace registrou **1.296 aprovados, 35 ignorados e 0 falhas** após o merge da Fatia 2 no Telegram (PR #78, `b322f41`), precedida por auditoria independente em 3 rodadas com correções. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+**Última execução completa (02/01/2027, pós-PR #83).** A suíte completa na `main` após o merge do PR #83 (merge `45af2fd`) registrou **1.364 aprovados, 36 ignorados e 0 falhas**. Teste ignorado nunca conta como aprovado e não representa validação operacional.
+
+**Execução anterior (01/01/2027, noite, pós-PR #82).** A suíte completa registrou **1.298 aprovados, 36 ignorados e 0 falhas** após o PR #82 (merge `b1eba37`), que aplicou permissão `0o600` no arquivo SQLite de conversas e o piloto do DeepSeek como executor pelo Command Code com auditoria do Neon.
+
+**Execução anterior (01/01/2027, pós-PR #78).** A suíte completa no codespace registrou **1.296 aprovados, 35 ignorados e 0 falhas** após o merge da Fatia 2 no Telegram (PR #78, `b322f41`), precedida por auditoria independente em 3 rodadas com correções. Teste ignorado nunca conta como aprovado e não representa validação operacional.
 
 **Integração PostgreSQL real em 01/01/2027 (PR #77 e PR #79).** Em PostgreSQL 17 descartável no codespace, com as 9 migrations do repositório aplicadas do zero: **PR #77** (`127e88d`) aprovou `tests/test_memory_a2_integration.py` (**17/17**, 0 falhas); **PR #79** (`8fa61d0`) adicionou `tests/test_telegram_memory_pg_integration.py`, totalizando **26/26 aprovados** somando com A2, incluindo verificação direta de RLS como `elion_backend` sem filtro de `owner_id`.
 
@@ -581,8 +607,25 @@ Os testes automatizados não substituem validações de serviços externos, audi
 2. Revisar as propriedades de segurança da função `SECURITY DEFINER` do Identity Resolver.
 3. Planejar as validações operacionais remotas pendentes, incluindo RLS da consulta da A1.
 4. Planejar a instalação do pgvector e implementar a busca semântica.
-5. Validar a conversa com IA real pelo Telegram e a prova visível de memória na resposta, com decisão separada sobre o provedor real.
+5. Concluir a ligação operacional da IA real no Telegram (saldo/chave do DeepSeek e casa contínua do bot, decisão separada do Lucas) e então validar a conversa com IA real e a prova visível de memória na resposta; a trava de código do PR #83 já está pronta.
 6. Evoluir a integração do Pense Bem e das automações.
+
+**Fila em 02/01/2027 (pós-PR #82 e PR #83)**
+
+- **Concluído em 01/01/2027 (noite):** PR #82 (merge `b1eba37`): permissão `0o600` no arquivo SQLite de conversas e piloto do DeepSeek como executor pelo Command Code com auditoria do Neon; suíte então com **1.298 aprovados, 36 ignorados e 0 falhas**.
+- **Concluído em 02/01/2027:** PR #83 (commits `9e74cc0` e `c011f77`, merge `45af2fd`): trava de código de IA real no Telegram para qualquer provedor real (`deepseek`, `gemini`), teto diário padrão de 50 chamadas/100.000 tokens configurável por ambiente, contador JSON local `0600` persistente a reinício, fallback mock com aviso claro recebendo só a mensagem atual (sem histórico, sem memórias e sem rodapé), log `elion.usage` sem conteúdo da conversa, custo `null` sem preços por ambiente e `DEEPSEEK_MODEL` explícito obrigatório no Telegram com `deepseek` (sem mudar o padrão Pro do provider isolado); auditoria do Neon reprovou a primeira versão por vazamento de contexto ao fallback e a reauditoria aprovou as correções; suíte na `main` com **1.364 aprovados, 36 ignorados e 0 falhas**; branch apagada local e remotamente.
+- **Agora (decisões e ligações operacionais pendentes reais):**
+  - Ligação operacional da IA real no Telegram: saldo/chave do DeepSeek e casa contínua do bot, com decisão separada do Lucas. A trava de código está pronta; nenhum serviço real foi chamado e a conversa com IA real NÃO está validada.
+  - Prova visível de memória em uso real (não validada por mock).
+  - Baixar/criptografar o backup `pg_dump` novo (`424K`, `703` entradas TOC).
+  - Limpeza de roles/identidade/memória de teste.
+  - RLS operacional da consulta de memórias ativas da A1.
+- **Depois:**
+  - Validação operacional e visual em aparelho Android físico, `AndroidKeyStore` e TLS (adiada).
+  - Fluxo de revalidação de memórias `sensitive` expiradas (90 dias) e interface de memória no app/HTTP (fora da Fatia 2).
+- **Estacionado (sem plano/aprovação própria):**
+  - Bloco C de **voz**, com aprovação própria.
+  - Demais itens e limitações residuais anteriores preservados abaixo.
 
 **Fila em 01/01/2027 (pós-aplicação remota 9/9 migrations)**
 
